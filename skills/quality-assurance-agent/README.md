@@ -12,9 +12,9 @@
 请从仓库根目录的 [README](../../README.md) 开始。
 
 ```bash
-npx -y skills add mingdui/ming-qa -g
+npx -y skills add mikiyi/ming-qa-pro -g
 # 或
-/plugin marketplace add mingdui/ming-qa
+/plugin marketplace add mikiyi/ming-qa-pro
 ```
 
 脚本化安装（CI）的完整写法见 [安装文档](../../docs/installation.md)。

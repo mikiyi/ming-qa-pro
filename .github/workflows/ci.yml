@@ -13,7 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.9", "3.12"]
+        # 3.9 是最低支持版本，3.12 是原基准；3.13/3.14 为新增验证（均已本地全量通过）。
+        python: ["3.9", "3.12", "3.13", "3.14"]
     defaults:
       run:
         working-directory: skills/quality-assurance-agent
@@ -131,8 +132,11 @@ jobs:
           #
           # 未配置词表时只跑通用规则；push 到主干必须配置，否则直接失败，
           # 避免「保护静默消失」。fork 的 PR 读不到仓库变量，只告警不阻断。
+          #
+          # 排除本文件：workflow 里会写内网 IP / 哨兵的示例说明，扫自己会自伤。
           REQUIRE=""
           if [ "${{ github.event_name }}" = "push" ]; then REQUIRE="--require-sentinels"; fi
           python skills/quality-assurance-agent/scripts/qa_agent.py check-internal-refs . \
-            --sentinels-env INTERNAL_SENTINELS --strict $REQUIRE
+            --sentinels-env INTERNAL_SENTINELS --strict \
+            --exclude-path .github/workflows/ci.yml $REQUIRE
           echo "内部标识扫描通过"

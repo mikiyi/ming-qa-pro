@@ -41,6 +41,11 @@ SKIP_DIR_NAMES = frozenset({
 
 _SEPARATORS = re.compile(r"[\s\-_.·]+")
 
+# 默认跳过的相对路径前缀。docs/superpowers 是 gitignored 的 AI 协作产物，
+# 可能合法包含内部词；旧 CI 用 `grep -v '^./docs/superpowers/'` 排除，
+# 换成扫描器后必须保留同样的语义，否则只会在开发者本地误报。
+DEFAULT_EXCLUDE_PREFIXES: tuple[tuple[str, ...], ...] = (("docs", "superpowers"),)
+
 # 私有网段。用 IPv4 边界（前后不再是数字或点）避免把版本号/时间戳当成 IP。
 _PRIVATE_IP = re.compile(
     r"(?<![\d.])("
@@ -94,26 +99,96 @@ def load_sentinels(
     return normalize_sentinels(raw)
 
 
-def iter_scan_files(paths: Iterable[Path], *, exclude: Iterable[Path] = ()) -> list[Path]:
-    """展开待扫描文件：单文件直接收集，目录递归并跳过依赖/生成物目录。"""
+def _has_excluded_prefix(relative: Path, prefixes: Iterable[tuple[str, ...]]) -> bool:
+    parts = relative.parts
+    return any(parts[: len(prefix)] == prefix for prefix in prefixes)
+
+
+def iter_scan_files(
+    paths: Iterable[Path],
+    *,
+    exclude: Iterable[Path] = (),
+    exclude_prefixes: Iterable[tuple[str, ...]] = DEFAULT_EXCLUDE_PREFIXES,
+) -> list[Path]:
+    """展开待扫描文件：单文件直接收集，目录逐层遍历并剪掉依赖/生成物目录。
+
+    用 os.walk 自上而下遍历，靠改写 dirnames 剪枝——rglob 会先走进
+    `.git`、`node_modules` 再过滤，在大仓库上是纯浪费。
+
+    路径不存在时抛 FileNotFoundError——门禁不能因为路径拼错而静默放行。
+    """
     skipped = {Path(item).resolve() for item in exclude}
+    prefixes = tuple(exclude_prefixes)
     files: list[Path] = []
+    # 跨根去重：`check-internal-refs . ./skills` 这类重叠入参不能把同一文件算两次。
+    visited: set[Path] = set()
+    seen_files: set[Path] = set()
+
     for raw_root in paths:
         root = Path(raw_root)
+        try:
+            exists = root.exists()
+        except OSError:
+            exists = False
+        if not exists:
+            raise FileNotFoundError(f"扫描路径不存在: {root}")
         if root.is_file():
-            if root.suffix.lower() in SCAN_SUFFIXES and root.resolve() not in skipped:
+            try:
+                resolved_root = root.resolve()
+            except OSError:
+                continue
+            if root.suffix.lower() in SCAN_SUFFIXES and resolved_root not in skipped:
+                if resolved_root in seen_files:
+                    continue
+                seen_files.add(resolved_root)
                 files.append(root)
             continue
-        if not root.exists():
-            continue
-        for child in sorted(root.rglob("*")):
-            if not child.is_file() or child.suffix.lower() not in SCAN_SUFFIXES:
+
+        base = root.resolve()
+        for current, dirnames, filenames in os.walk(root):
+            current_path = Path(current)
+            try:
+                resolved_dir = current_path.resolve()
+            except OSError:
+                dirnames[:] = []
                 continue
-            if any(part in SKIP_DIR_NAMES for part in child.parts):
+            if resolved_dir in visited:
+                # Windows junction 不会被 is_symlink 识别，os.walk 照样会跟进去；
+                # 自指 junction 会无限递归，两个链接指向同一目录会重复扫描。
+                # 按解析后的真实路径去重，环与重复都能在这里截断。
+                dirnames[:] = []
                 continue
-            if child.resolve() in skipped:
+            visited.add(resolved_dir)
+            try:
+                relative_dir = resolved_dir.relative_to(base)
+            except ValueError:
+                # 指向仓库外（例如指向外部目录的 junction）：整枝丢弃。
+                dirnames[:] = []
                 continue
-            files.append(child)
+
+            # 剪枝：改名 dirnames 即可让 os.walk 不再深入这些子目录。
+            dirnames[:] = [
+                name
+                for name in sorted(dirnames)
+                if name not in SKIP_DIR_NAMES
+                and not _has_excluded_prefix(relative_dir / name, prefixes)
+            ]
+
+            for name in sorted(filenames):
+                if Path(name).suffix.lower() not in SCAN_SUFFIXES:
+                    continue
+                if _has_excluded_prefix(relative_dir / name, prefixes):
+                    continue
+                child = current_path / name
+                try:
+                    resolved_file = child.resolve()
+                except OSError:
+                    continue
+                if resolved_file in skipped or resolved_file in seen_files:
+                    continue
+                seen_files.add(resolved_file)
+                files.append(child)
+
     return files
 
 

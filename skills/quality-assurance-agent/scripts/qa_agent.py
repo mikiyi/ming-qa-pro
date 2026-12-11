@@ -759,6 +759,8 @@ def check_internal_refs(args: argparse.Namespace) -> None:
     词表不由仓库保管——由 ``--sentinels-env`` 或 ``--sentinels-file`` 注入。
     两者都空时只跑通用规则并给出中文提示；``--require-sentinels`` 供 CI 主干
     分支使用：词表没配就直接失败，避免「保护静默消失」。
+    ``--exclude-path`` 只接受文件（CI 用它排除规则文件本身），不受支持或有误的
+    取值一律报错，不静默放行。
 
     命中结果只报「文件:行号:规则」，不回显命中词——CI 日志同样是公开的。
     """
@@ -781,15 +783,40 @@ def check_internal_refs(args: argparse.Namespace) -> None:
         )
 
     roots = [Path(item) for item in args.paths] or [Path(".")]
-    result = scan_paths(
-        roots,
-        sentinels,
-        repo_root=roots[0].resolve() if len(roots) == 1 and roots[0].is_dir() else None,
-        exclude=[sentinel_file] if sentinel_file else [],
-        max_findings=args.max_findings,
-    )
+    excluded: list[Path] = []
+    for item in args.exclude_path:
+        try:
+            candidate = Path(item).resolve()
+        except OSError as exc:
+            raise QaAgentError(f"排除路径无法解析：{item}（{exc}）") from exc
+        if not candidate.exists():
+            raise QaAgentError(f"排除路径不存在：{item}")
+        if candidate.is_dir():
+            # 只支持排除单个文件：目录排除要处理嵌套、软链、相对路径，
+            # 而 CI 的真实需求只是排除规则文件本身，不值得引入这些分支。
+            raise QaAgentError(f"--exclude-path 只接受文件路径，不支持目录：{item}")
+        excluded.append(candidate)
+    if sentinel_file is not None:
+        excluded.append(sentinel_file)
+    try:
+        result = scan_paths(
+            roots,
+            sentinels,
+            repo_root=roots[0].resolve() if len(roots) == 1 and roots[0].is_dir() else None,
+            exclude=excluded,
+            max_findings=args.max_findings,
+        )
+    except FileNotFoundError as exc:
+        # 门禁不能因为路径拼错而静默通过：CI 参数写错必须在第一步就报出来。
+        raise QaAgentError(str(exc)) from exc
     if args.json:
         write_json(Path(args.json).resolve(), result)
+
+    if result["filesScanned"] == 0:
+        message = "未扫描到任何可检查文件（路径下没有受支持的文本文件）"
+        if args.strict:
+            raise QaAgentError(f"{message}；--strict 下不允许空扫描")
+        print(f"[check-internal-refs] {message}", file=sys.stderr)
 
     if result["status"] == "passed":
         print(
@@ -10927,6 +10954,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="env var holding comma/newline separated sentinel words (kept out of the repo)",
     )
     p.add_argument("--sentinels-file", help="optional sentinel word file (one per line); keep it gitignored")
+    p.add_argument(
+        "--exclude-path",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="file to skip (repeatable, files only); use for the CI rule file itself",
+    )
     p.add_argument(
         "--require-sentinels",
         action="store_true",

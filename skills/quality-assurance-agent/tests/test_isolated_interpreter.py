@@ -27,11 +27,6 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 QA = SCRIPTS / "qa_agent.py"
 
-pytestmark = pytest.mark.skipif(
-    sys.version_info < (3, 11),
-    reason="-P / PYTHONSAFEPATH 自 Python 3.11 起才生效，3.9/3.10 复现不出该缺陷",
-)
-
 
 def test_qa_core_importable_without_script_dir_on_path(tmp_path):
     """直接命中根因：脚本目录不在 sys.path 时，qa_core 仍必须可导入。"""

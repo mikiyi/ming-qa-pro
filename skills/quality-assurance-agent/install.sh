@@ -54,8 +54,8 @@ This script only copies skill files into the target skills directory. It does
 not modify your shell profile (~/.bashrc, ~/.zshrc, ~/.bash_profile).
 
 Preferred install methods, no clone required:
-  npx skills add mingdui/ming-qa -g
-  /plugin marketplace add mingdui/ming-qa
+  npx skills add mikiyi/ming-qa-pro -g
+  /plugin marketplace add mikiyi/ming-qa-pro
 EOF
       exit 0
       ;;

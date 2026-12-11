@@ -7,7 +7,7 @@
 ### 方式一：`npx skills`（推荐）
 
 ```bash
-npx -y skills add mingdui/ming-qa -g -y
+npx -y skills add mikiyi/ming-qa-pro -g -y
 ```
 
 适用于 Claude Code、Codex、Cursor 等 40 多种 agent——技能装到通用的
@@ -27,13 +27,13 @@ npx -y skills add mingdui/ming-qa -g -y
 验证：
 
 ```bash
-npx -y skills add mingdui/ming-qa --list    # 应列出 8 个 skill
+npx -y skills add mikiyi/ming-qa-pro --list    # 应列出 8 个 skill
 ```
 
 #### 脚本化安装（CI）
 
 ```bash
-npx -y skills@1.7.0 add mingdui/ming-qa --agent claude-code --yes \
+npx -y skills@1.7.0 add mikiyi/ming-qa-pro --agent claude-code --yes \
   -s quality-assurance-agent -s qa-context-profiler -s qa-risk-analyzer \
   -s qa-testcase-designer -s qa-test-script-generator -s qa-test-runner \
   -s qa-code-reviewer -s qa-report-generator
@@ -49,7 +49,7 @@ CI 里把 `skills` 锁到具体版本（上面的 `@1.7.0`），避免 CLI 升�
 需要 Claude Code CLI。
 
 ```
-/plugin marketplace add mingdui/ming-qa
+/plugin marketplace add mikiyi/ming-qa-pro
 /plugin install ming-qa@ming-qa
 ```
 
@@ -60,8 +60,8 @@ CI 里把 `skills` 锁到具体版本（上面的 `@1.7.0`），避免 CLI 升�
 适合离线环境，或想自己控制安装位置。
 
 ```bash
-git clone https://github.com/mingdui/ming-qa.git
-cd ming-qa/skills/quality-assurance-agent
+git clone https://github.com/mikiyi/ming-qa-pro.git
+cd ming-qa-pro/skills/quality-assurance-agent
 
 ./install.sh --target claude-code     # macOS / Linux / Git Bash
 .\install.ps1 -Target claude-code     # Windows PowerShell
@@ -74,7 +74,7 @@ cd ming-qa/skills/quality-assurance-agent
 
 `npx skills` 装完会打印一张第三方评级表（Gen / Socket / Snyk）。它评估的是能力面，
 不是「是否恶意」——本工具会执行测试、改动产品代码、连接数据库，被标记是这类工具的
-常态。评级随重扫变化，以页面为准：<https://skills.sh/mingdui/ming-qa>
+常态。评级随重扫变化，以 `npx skills` 当次输出里的链接为准。
 
 ## 用起来
 
@@ -127,7 +127,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" doctor --repo . --strict --check-serv
 | 现象 | 处理 |
 |---|---|
 | `npx skills` 找不到 skill | 确认仓库根有 `.claude-plugin/marketplace.json` 与 `skills/` 目录；用 `--list` 确认 |
-| 插件安装报 SSH 失败 | 市场默认走 SSH 克隆。改用 HTTPS：`/plugin marketplace add https://github.com/mingdui/ming-qa.git` |
+| 插件安装报 SSH 失败 | 市场默认走 SSH 克隆。改用 HTTPS：`/plugin marketplace add https://github.com/mikiyi/ming-qa-pro.git` |
 | `python` 命令不存在 | 装 Python 3.9+ 并确保在 PATH 中；Windows 上可用 `py -3` |
 | `doctor` 输出中文乱码 | Windows 上设置 `PYTHONIOENCODING=utf-8` |
 | `doctor` 报某个必须项，但本项目用不到 | 用 `--ignore <检查名>` 逐项豁免（检查名会在输出里列出）。被豁免的项仍会显示，只是不再阻塞。agent 遇到这情况也会提示你 |

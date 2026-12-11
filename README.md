@@ -14,15 +14,15 @@
 
 ```bash
 # 跨 agent（推荐）：装到通用目录，链接进本机所有已检测的 agent
-npx -y skills add mingdui/ming-qa -g -y
+npx -y skills add mikiyi/ming-qa-pro -g -y
 
 # Claude Code 插件市场
-/plugin marketplace add mingdui/ming-qa
+/plugin marketplace add mikiyi/ming-qa-pro
 /plugin install ming-qa@ming-qa
 
 # 从源码（离线 / 自定义安装位置）
-git clone https://github.com/mingdui/ming-qa.git
-cd ming-qa/skills/quality-assurance-agent && ./install.sh --target claude-code
+git clone https://github.com/mikiyi/ming-qa-pro.git
+cd ming-qa-pro/skills/quality-assurance-agent && ./install.sh --target claude-code
 ```
 
 `-g` 装到用户级目录对所有项目生效（省略则装到当前项目）；`-y` 一次装全 8 个技能。

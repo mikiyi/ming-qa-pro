@@ -4,9 +4,9 @@
 
 ## 分发架构
 
-- **唯一代码源**：GitHub 仓库 [mingdui/ming-qa](https://github.com/mingdui/ming-qa)。
-- **渠道一（推荐）**：`npx -y skills add mingdui/ming-qa -g`
-- **渠道二**：Claude Code 官方插件市场 `/plugin marketplace add mingdui/ming-qa`
+- **唯一代码源**：GitHub 仓库 [mikiyi/ming-qa-pro](https://github.com/mikiyi/ming-qa-pro)。
+- **渠道一（推荐）**：`npx -y skills add mikiyi/ming-qa-pro -g`
+- **渠道二**：Claude Code 官方插件市场 `/plugin marketplace add mikiyi/ming-qa-pro`
 - **渠道三**：从源码运行 `install.sh` / `install.ps1`（离线环境 / 自定义安装位置）
 
 本工具**没有自更新机制**。用户通过上述渠道自带的更新能力升级：
@@ -64,7 +64,7 @@ gh release create v2.0.0 --generate-notes
 ### 5. 验证安装渠道
 
 ```bash
-npx -y skills add mingdui/ming-qa --list       # 应列出 8 个 skill
+npx -y skills add mikiyi/ming-qa-pro --list       # 应列出 8 个 skill
 claude plugin validate .                        # 应通过
 python skills/quality-assurance-agent/scripts/qa_agent.py --version   # 应输出 SKILL_VERSION
 ```

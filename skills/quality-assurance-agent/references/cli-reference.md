@@ -23,6 +23,10 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" check-mojibake <文件路径...> --st
 # 内部标识扫描（词表由环境变量/文件注入，不进仓库；命中只报文件与行号）
 INTERNAL_SENTINELS="<逗号分隔的词表>" \
   python "$QA_AGENT_DIR/scripts/qa_agent.py" check-internal-refs . --strict
+
+# 扫描时排除单个文件（可重复，仅文件；传目录或不存在的路径会直接报错）
+python "$QA_AGENT_DIR/scripts/qa_agent.py" check-internal-refs . --strict \
+  --exclude-path .github/workflows/ci.yml
 ```
 
 ## 前置准备：布局与环境

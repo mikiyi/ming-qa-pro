@@ -25,8 +25,8 @@
 ## 本地开发
 
 ```bash
-git clone https://github.com/mingdui/ming-qa.git
-cd ming-qa
+git clone https://github.com/mikiyi/ming-qa-pro.git
+cd ming-qa-pro
 
 cd skills/quality-assurance-agent
 python -m pip install -r requirements-dev.txt   # 只有 pytest，运行时零依赖
@@ -38,7 +38,7 @@ python -m pytest tests/ -q
 不需要安装，直接把仓库当插件加载：
 
 ```bash
-cd ming-qa
+cd ming-qa-pro
 claude --plugin-dir .
 ```
 

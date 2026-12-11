@@ -16,15 +16,15 @@ context → risk analysis → test case design → 【you confirm】 → scripts
 
 ```bash
 # Cross-agent (recommended): installs once, links into every detected agent
-npx -y skills add mingdui/ming-qa -g -y
+npx -y skills add mikiyi/ming-qa-pro -g -y
 
 # Claude Code plugin marketplace
-/plugin marketplace add mingdui/ming-qa
+/plugin marketplace add mikiyi/ming-qa-pro
 /plugin install ming-qa@ming-qa
 
 # From source (offline / custom location)
-git clone https://github.com/mingdui/ming-qa.git
-cd ming-qa/skills/quality-assurance-agent && ./install.sh --target claude-code
+git clone https://github.com/mikiyi/ming-qa-pro.git
+cd ming-qa-pro/skills/quality-assurance-agent && ./install.sh --target claude-code
 ```
 
 `-g` installs at user level for all projects (omit it for the current project only);
