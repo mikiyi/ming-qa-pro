@@ -30,10 +30,14 @@ python skills/quality-assurance-agent/scripts/qa_agent.py check-mojibake . --str
 2. **提交前确认 git 身份。** 全局配置是公司邮箱；本仓库已用**仓库级**身份覆盖为
    `mingdui`。不要动全局配置，也不要把它改回去。
 
-3. **内部标识扫描会拒绝合并。** CI 拦内部项目名、业务词、私有网段 IP
-   （规则见 `.github/workflows/ci.yml` 的 `SENTINELS`）。
+3. **内部标识扫描会拒绝合并。** CI 拦内部项目名、业务词、私有网段 IP。
+   词表**不在仓库里**（写在公开 workflow 里等于把名字公布出去），走仓库变量
+   `INTERNAL_SENTINELS` 或本地 `--sentinels-file` 注入；规则引擎见
+   `scripts/qa_core/internal_refs.py`。
    写测试示例用中性词，IP 用 RFC 5737 文档网段（`192.0.2.x`）。
    业务模块名和 API 路径也在此列——它们最容易从内部项目抄进测试注释。
+   本地自查：`python scripts/qa_agent.py check-internal-refs ../.. --strict`
+   （不配词表时只查私有网段 IP）。
 
 ## `qa_agent.py` 是 11000 行单文件
 

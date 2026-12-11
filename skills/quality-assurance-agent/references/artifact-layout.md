@@ -35,7 +35,7 @@ When a repo uses Playwright Test Agents or any Playwright-based E2E flow, keep t
 
 Rules:
 
-- The `<scope>` segment must be stable and human-readable, such as `admin-acceptance`, `cross-system`, or a named flow like `creator-withdrawal-handoff`.
+- The `<scope>` segment must be stable and human-readable, such as `admin-acceptance`, `cross-system`, or a named flow like `admin-approval-handoff`.
 - Never mix multiple scopes inside one report folder.
 - Never leave generated HTML or raw trace artifacts at the `.qa-agent/` root.
 - If a run is re-executed, write a new `<run-id>` folder instead of overwriting the previous raw evidence.
@@ -45,25 +45,25 @@ Rules:
 Initialize a project:
 
 ```powershell
-python "$QA_AGENT_DIR/scripts/qa_agent.py"init-project --repo .
+python "$QA_AGENT_DIR/scripts/qa_agent.py" init-project --repo .
 ```
 
 Then fill only `.qa-agent/local/.env` and validate:
 
 ```powershell
-python "$QA_AGENT_DIR/scripts/qa_agent.py"doctor --repo . --strict --check-services
+python "$QA_AGENT_DIR/scripts/qa_agent.py" doctor --repo . --strict --check-services
 ```
 
 Optional external setup remains explicit:
 
 ```powershell
-python "$QA_AGENT_DIR/scripts/qa_agent.py"init-project --repo . --install-playwright-agents --install-mysql-mcp --verify-mysql-mcp
+python "$QA_AGENT_DIR/scripts/qa_agent.py" init-project --repo . --install-playwright-agents --install-mysql-mcp --verify-mysql-mcp
 ```
 
 Persist confirmed cases after the only human gate:
 
 ```powershell
-python "$QA_AGENT_DIR/scripts/qa_agent.py"promote-cases --cases .qa-agent/current/test-cases.json --repo . --module <module-or-flow>
+python "$QA_AGENT_DIR/scripts/qa_agent.py" promote-cases --cases .qa-agent/current/test-cases.json --repo . --module <module-or-flow>
 ```
 
 ## Gitignore Policy

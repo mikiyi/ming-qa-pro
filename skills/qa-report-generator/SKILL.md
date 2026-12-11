@@ -40,7 +40,7 @@ description: >
 ### 1. 汇总执行日志
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"aggregate-runs --repo . --output .qa-agent/current/latest-run.json
+python "$QA_AGENT_DIR/scripts/qa_agent.py" aggregate-runs --repo . --output .qa-agent/current/latest-run.json
 ```
 
 `aggregate-runs` 优先读 `runs/run-*.meta.json` sidecar（聚合唯一事实源），缺失时回退文件名/头解析。
@@ -48,7 +48,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"aggregate-runs --repo . --output .qa-
 ### 2. 跑证据完整性门禁
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-evidence-integrity \
+python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-evidence-integrity \
   --cases .qa-agent/current/test-cases.json \
   --spec-tasks .qa-agent/current/test-spec-tasks.json \
   --run .qa-agent/current/latest-run.json \
@@ -61,7 +61,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-evidence-integrity \
 ### 3. 跑就绪门禁
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-readiness \
+python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-readiness \
   --completion-check .qa-agent/current/completion-check.json \
   --code-review .qa-agent/current/code-review.json \
   --evidence-integrity-check .qa-agent/current/evidence-integrity-check.json \
@@ -86,7 +86,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-readiness \
 ### 4.5 跑 QA 自检（强制，报告内容自洽性）
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"qa-self-check \
+python "$QA_AGENT_DIR/scripts/qa_agent.py" qa-self-check \
   --report .qa-agent/reports/latest-report.html \
   --current .qa-agent/current \
   --output .qa-agent/current/self-check.json

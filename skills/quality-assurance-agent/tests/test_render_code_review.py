@@ -33,7 +33,7 @@ def test_render_accepts_string_summary_per_contract():
             {
                 "id": "CR-001",
                 "severity": "P1",
-                "file": "src/main/java/OpenBoxServiceImpl.java",
+                "file": "src/main/java/SampleServiceImpl.java",
                 "line": 698,
                 "title": "概率表区间校验被禁用",
                 "evidence": "第 698-712 行校验全部被注释",
@@ -42,7 +42,7 @@ def test_render_accepts_string_summary_per_contract():
         ],
     )
 
-    html = _render_code_review(data, ["src/main/java/OpenBoxServiceImpl.java"])
+    html = _render_code_review(data, ["src/main/java/SampleServiceImpl.java"])
 
     assert "代码审查" in html
     # 字符串 summary 时阻塞数从 findings 现算：1 条 P1

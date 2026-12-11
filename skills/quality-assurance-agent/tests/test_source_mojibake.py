@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).parent.parent.parent.parent
 TEXT_SUFFIXES = {".py", ".md", ".json", ".yaml", ".yml", ".sh", ".ps1", ".cmd", ".txt"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".pytest_cache", "docs"}
 REPLACEMENT_CHARACTER = "\ufffd"
+CONTROL_CHARS = {chr(code) for code in range(0x20)} - {"\n", "\r", "\t"}
 
 
 def _text_files():
@@ -52,4 +53,25 @@ def test_no_mojibake_in_repo_text_files():
     assert scanned > 20, f"只扫到 {scanned} 个文件，路径推断可能不对"
     assert not offenders, (
         "源码里出现替换字符 U+FFFD——文本在保存过程中损坏了：\n  " + "\n  ".join(offenders[:20])
+    )
+
+
+def test_no_invisible_control_characters_in_repo_text_files():
+    """除换行/制表符外，任何控制字符都算失败。
+
+    实测教训：一次批量替换把 `qa_agent.py" <子命令>` 中间的空格写成了 U+0001，
+    19 个文档、100 处命令示例因此无法复制执行；它肉眼不可见，人 review 也看不出来。
+    控制字符和 U+FFFD 一样，属于「保存过程中损坏」，必须由机器守。
+    """
+    offenders: list[str] = []
+
+    for path in _text_files():
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            found = sorted({hex(ord(ch)) for ch in line if ch in CONTROL_CHARS})
+            if found:
+                offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: {','.join(found)}")
+
+    assert not offenders, (
+        "源码里出现不可见控制字符——多半是批量替换写坏了：\n  " + "\n  ".join(offenders[:20])
     )

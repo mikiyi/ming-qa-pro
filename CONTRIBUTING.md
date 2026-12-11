@@ -53,9 +53,28 @@ python -m py_compile scripts/qa_agent.py
 python -m pytest tests/ -q
 sh -n install.sh
 
+# 内部标识扫描（词表本地不入库，见下一节）
+INTERNAL_SENTINELS="<把你需要拦截的词粘在这里，逗号分隔>" \
+  python scripts/qa_agent.py check-internal-refs ../.. --strict
+
 cd ../..
-claude plugin validate .        # 需已安装 Claude Code CLI
+claude plugin validate .        # 已安装 Claude Code CLI
 ```
+
+### 内部标识词表
+
+需要拦截的业务词、内部项目名**不写在仓库里**——写进公开 workflow 的 blocklist
+本身就会把名字公布出去。词表通过两处注入：
+
+- CI：仓库变量 `INTERNAL_SENTINELS`（Settings → Secrets and variables → Actions → Variables）
+- 本地：环境变量同名，或 `--sentinels-file` 指向一个被 gitignore 的文件
+
+规则引擎会把每行归一化（忽略大小写与空格、`-`、`_`、`.`），所以同一标识的
+连字符写法、下划线写法、驼峰写法都会命中。命中结果只报「文件:行号」，不会回显
+命中的词。未配置词表时只跑通用规则（私有网段 IP）；push 到 `main` 时若词表为空，
+CI 会直接失败，避免保护静默消失。
+
+**首次启用请在仓库 Variables 里配置 `INTERNAL_SENTINELS`，否则 `main` 的 CI 会红。**
 
 ## 提交规范
 

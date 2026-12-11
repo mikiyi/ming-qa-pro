@@ -56,7 +56,7 @@ description: >
 ### 3.5 校验脚本实现真实性（映射 ≠ 实现）
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-script-implementation --spec-tasks .qa-agent/current/test-spec-tasks.json --repo .
+python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-script-implementation --spec-tasks .qa-agent/current/test-spec-tasks.json --repo .
 ```
 
 门禁校验：每个 `targetFile` 的文件存在、非占位 stub、**可发现的测试方法数 ≥ 映射到它的 task 数**。
@@ -74,7 +74,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-script-implementation --spec-t
 - **复用已有测试**：精确映射 targetFile/testName/command/assertions/oracle/evidence 到 spec-task
 
 测试脚本的通用约定：
-- 用 `python "$QA_AGENT_DIR/scripts/qa_agent.py"run-with-env --repo . --script <path>` 执行，自动加载环境变量
+- 用 `python "$QA_AGENT_DIR/scripts/qa_agent.py" run-with-env --repo . --script <path>` 执行，自动加载环境变量
 - 入参通过 `--extra KEY=VAL` 传递（不硬编码密码和路径）
 - 退出码 0 = pass，非 0 = fail
 - 每个 task 实现后更新 `implementationStatus=implemented`，`executionStatus` 保持 `not-run`

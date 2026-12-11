@@ -28,7 +28,7 @@ description: >
 
 本阶段所有命令的完整语法、参数说明见**主 skill（quality-assurance-agent）→ CLI 命令参考 → 阶段 4**。这里不重复维护命令语法。
 
-测试脚本执行推荐用 `python "$QA_AGENT_DIR/scripts/qa_agent.py"run-with-env`（自动处理 CRLF/环境变量/日志），详细用法见主 skill CLI 命令参考的「通用工具」章节。
+测试脚本执行推荐用 `python "$QA_AGENT_DIR/scripts/qa_agent.py" run-with-env`（自动处理 CRLF/环境变量/日志），详细用法见主 skill CLI 命令参考的「通用工具」章节。
 
 ## 前置条件
 
@@ -50,7 +50,7 @@ description: >
 
 ### 2. 执行方式
 
-- api 层 bash 脚本：`python "$QA_AGENT_DIR/scripts/qa_agent.py"run-with-env --repo . --script <script-path> --extra KEY=VAL...`
+- api 层 bash 脚本：`python "$QA_AGENT_DIR/scripts/qa_agent.py" run-with-env --repo . --script <script-path> --extra KEY=VAL...`
 - 需要数据库验证的 integration 层：先读取 `$QA_AGENT_DIR/references/mysql-mcp-integration.md` 了解查库方法，跑脚本后**按 `oracle.db` 结构化逐条校验**，记录「查询摘要 + 期望 + 实际 + 状态」到 evidence
 - `verificationMode: direct-db` 的数据完整性 task：直接通过 MySQL MCP `read_query` 执行 `oracle.db[].query`，逐条断言，不允许降级为「手工核对通过」
 - e2e 层：先读取 `$QA_AGENT_DIR/references/playwright-agent-integration.md` 了解 Playwright 规划器/生成器/修复器流程，通过 Playwright MCP 真实浏览器操作（navigate → login → click → snapshot → network_requests）
@@ -112,7 +112,7 @@ description: >
 读取 `$QA_AGENT_DIR/references/spec-task-planning.md` 复习 completion gate 的判定规则。
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-completion --cases .qa-agent/current/test-cases.json \
+python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-completion --cases .qa-agent/current/test-cases.json \
   --spec-tasks .qa-agent/current/test-spec-tasks.json \
   --priorities P0,P1,P2 --min-specs-by-priority P0=1,P1=1,P2=1 \
   --output .qa-agent/current/completion-check.json
@@ -127,7 +127,7 @@ completion-check passed 后，把 completion-check.json 连同执行证据移交
 本轮执行中发现的新知识，追加到项目经验库——下一轮 QA 不需要重新踩坑：
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"save-knowledge --repo . --module <module> --category <category> --summary "<一句话>" --detail "<详细说明>" --tags "<逗号分隔>"
+python "$QA_AGENT_DIR/scripts/qa_agent.py" save-knowledge --repo . --module <module> --category <category> --summary "<一句话>" --detail "<详细说明>" --tags "<逗号分隔>"
 ```
 
 **应该记录的**：

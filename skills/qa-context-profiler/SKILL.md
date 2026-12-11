@@ -46,10 +46,10 @@ description: >
 
 ```bash
 # 业务模块经验（api-quirk、环境特性、测试数据技巧）
-python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module <module-name>
+python "$QA_AGENT_DIR/scripts/qa_agent.py" show-knowledge --repo . --module <module-name>
 
 # QA Agent 自身经验（已知缺陷、workaround）
-python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module agent
+python "$QA_AGENT_DIR/scripts/qa_agent.py" show-knowledge --repo . --module agent
 ```
 
 业务经验指导你设计用例和脚本，Agent 经验告诉你"这次别踩哪些 QA 工具本身的坑"——两条线独立，互不干扰。
@@ -102,8 +102,8 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module agen
 ## 编码安全
 
 - 本阶段如果产生中文 JSON 文件（context.json 等），注意 Windows 下 AI Write/Edit 工具偶发 U+FFFD 编码损坏。
-- 如果发现文件写完后检查出替换字符，用 `python "$QA_AGENT_DIR/scripts/qa_agent.py"safe-write-json --from-stdin` 通过 Python 管道重写文件内容。
-- 写完文件后务必跑 `python "$QA_AGENT_DIR/scripts/qa_agent.py"check-mojibake` 验证编码完整性。
+- 如果发现文件写完后检查出替换字符，用 `python "$QA_AGENT_DIR/scripts/qa_agent.py" safe-write-json --from-stdin` 通过 Python 管道重写文件内容。
+- 写完文件后务必跑 `python "$QA_AGENT_DIR/scripts/qa_agent.py" check-mojibake` 验证编码完整性。
 
 ## 容错与降级
 

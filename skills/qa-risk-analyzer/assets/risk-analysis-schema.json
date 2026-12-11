@@ -14,7 +14,7 @@
       "priority": "P0|P1|P2|P3",
       "category": "permission-boundary|money-reward-settlement|state-transition|async-callback-retry|data-consistency|negative-path|concurrency|provably-fair|business-rule|privacy（固定枚举，中文随枚举定义在报告渲染层）",
       "summary": "一句话风险描述",
-      "businessPath": "具体业务操作路径，如 POST /order/create → doOpenByUsdInTx → ...",
+      "businessPath": "具体业务操作路径，如 POST /orders → OrderService.create → ...",
       "affectedFiles": ["真正相关的代码文件列表"],
       "requiredAssertions": [
         "可验证断言1",

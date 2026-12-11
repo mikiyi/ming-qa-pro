@@ -50,6 +50,6 @@ Before executing gates, build a project test profile from real files. If a comma
 ## Known Monorepo Pattern: ai-content-creation-platform
 
 - Admin unit: `your-project-admin/src/**/*.test.js`, run `cd your-project-admin && npm run test -- --run`.
-- Creator H5 unit: `your-project-h5/tests/*.test.mjs` and optional `src/**/*.test.ts`; run explicit files with `node --loader ./tests/typescript-loader.mjs --test ...` when the loader exports `load()`.
+- Web H5 unit: `your-project-web/tests/*.test.mjs` and optional `src/**/*.test.ts`; run explicit files with `node --loader ./tests/typescript-loader.mjs --test ...` when the loader exports `load()`.
 - Backend JUnit: `your-project-backend/src/test/java`, run `cd your-project-backend && mvn -q test -DskipITs`; use `mvn -q -Dtest=<ClassName> test` for targeted repair.
 - Build/compile evidence is separate from unit/integration evidence: H5 `npm run build` and backend `mvn -q -DskipTests compile` do not replace tests.

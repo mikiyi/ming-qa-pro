@@ -24,7 +24,7 @@ def _write(path: Path, content: str):
 
 
 def test_target_file_missing_is_not_implemented(qa, tmp_path):
-    spec = _spec_tasks(["src/test/java/qa/OpenBoxTest.java"])
+    spec = _spec_tasks(["src/test/java/qa/SampleServiceTest.java"])
     result = qa.assert_script_implementation_data(spec, tmp_path)
     assert result["status"] == "failed"
     types = [f["type"] for f in result["findings"]]
@@ -42,21 +42,21 @@ def test_placeholder_stub_is_not_implemented(qa, tmp_path):
 
 def test_test_method_count_less_than_task_count_fails(qa, tmp_path):
     """54 个 task 映射到只有 7 个 @Test 的文件 → 映射未实现。"""
-    java = tmp_path / "src/test/java/qa/OpenBoxTest.java"
-    _write(java, "class OpenBoxTest {\n  @Test void t1() {}\n  @Test void t2() {}\n}\n")  # 2 个 @Test
+    java = tmp_path / "src/test/java/qa/SampleServiceTest.java"
+    _write(java, "class SampleServiceTest {\n  @Test void t1() {}\n  @Test void t2() {}\n}\n")  # 2 个 @Test
     spec = {"tasks": []}
     for i in range(5):  # 5 个 task 映射到这个文件
-        spec["tasks"].append({"id": f"S-{i}", "sourceCaseId": f"C-{i}", "targetFile": "src/test/java/qa/OpenBoxTest.java", "layer": "unit"})
+        spec["tasks"].append({"id": f"S-{i}", "sourceCaseId": f"C-{i}", "targetFile": "src/test/java/qa/SampleServiceTest.java", "layer": "unit"})
     result = qa.assert_script_implementation_data(spec, tmp_path)
     types = [f["type"] for f in result["findings"]]
     assert "mapping-not-implemented" in types
 
 
 def test_test_method_count_sufficient_passes(qa, tmp_path):
-    java = tmp_path / "src/test/java/qa/OpenBoxTest.java"
-    _write(java, "class OpenBoxTest {\n  @Test void t1() {}\n  @Test void t2() {}\n  @Test void t3() {}\n}\n")  # 3 个 @Test
+    java = tmp_path / "src/test/java/qa/SampleServiceTest.java"
+    _write(java, "class SampleServiceTest {\n  @Test void t1() {}\n  @Test void t2() {}\n  @Test void t3() {}\n}\n")  # 3 个 @Test
     spec = {"tasks": []}
     for i in range(3):  # 3 个 task，方法数 >= task 数
-        spec["tasks"].append({"id": f"S-{i}", "sourceCaseId": f"C-{i}", "targetFile": "src/test/java/qa/OpenBoxTest.java", "layer": "unit"})
+        spec["tasks"].append({"id": f"S-{i}", "sourceCaseId": f"C-{i}", "targetFile": "src/test/java/qa/SampleServiceTest.java", "layer": "unit"})
     result = qa.assert_script_implementation_data(spec, tmp_path)
     assert result["status"] == "passed"

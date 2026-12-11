@@ -27,7 +27,7 @@ def _java(methods) -> str:
         f"    @DisplayName(\"用例 {m}\")\n    @Test\n    void {m}() {{ }}\n"
         for m in methods
     )
-    return f"package qa;\n\npublic class OpenBoxTest {{\n{body}}}\n"
+    return f"package qa;\n\npublic class SampleServiceTest {{\n{body}}}\n"
 
 
 def _task(file_rel: str, method: str = "", task_id: str = "SPEC-TC-P0-001-UNIT-001") -> dict:
@@ -56,7 +56,7 @@ def test_method_name_handles_edge_input():
 # ── 方法名提取 ──────────────────────────────────────────────────────────
 
 def test_discover_java_test_methods(tmp_path):
-    f = tmp_path / "OpenBoxTest.java"
+    f = tmp_path / "SampleServiceTest.java"
     f.write_text(_java(["alpha", "beta", "gamma"]), encoding="utf-8")
 
     assert discover_test_method_names(f) == {"alpha", "beta", "gamma"}
@@ -74,11 +74,11 @@ def test_discover_returns_none_for_non_java(tmp_path):
 
 def test_declared_method_missing_is_flagged(tmp_path):
     """数量对得上，但方法名对不上 —— 这正是数量校验抓不住的情形。"""
-    (tmp_path / "OpenBoxTest.java").write_text(_java(["alpha", "beta"]), encoding="utf-8")
+    (tmp_path / "SampleServiceTest.java").write_text(_java(["alpha", "beta"]), encoding="utf-8")
     tasks = {
         "tasks": [
-            _task("OpenBoxTest.java", "specTcP0001Unit001"),
-            _task("OpenBoxTest.java", "specTcP0001Unit002", "SPEC-TC-P0-001-UNIT-002"),
+            _task("SampleServiceTest.java", "specTcP0001Unit001"),
+            _task("SampleServiceTest.java", "specTcP0001Unit002", "SPEC-TC-P0-001-UNIT-002"),
         ]
     }
 
@@ -91,13 +91,13 @@ def test_declared_method_missing_is_flagged(tmp_path):
 
 
 def test_all_declared_methods_present_passes(tmp_path):
-    (tmp_path / "OpenBoxTest.java").write_text(
+    (tmp_path / "SampleServiceTest.java").write_text(
         _java(["specTcP0001Unit001", "specTcP0001Unit002"]), encoding="utf-8"
     )
     tasks = {
         "tasks": [
-            _task("OpenBoxTest.java", "specTcP0001Unit001"),
-            _task("OpenBoxTest.java", "specTcP0001Unit002", "SPEC-TC-P0-001-UNIT-002"),
+            _task("SampleServiceTest.java", "specTcP0001Unit001"),
+            _task("SampleServiceTest.java", "specTcP0001Unit002", "SPEC-TC-P0-001-UNIT-002"),
         ]
     }
 
@@ -108,8 +108,8 @@ def test_all_declared_methods_present_passes(tmp_path):
 
 def test_falls_back_to_count_without_method_name(tmp_path):
     """旧产物没有 methodName —— 退回按数量校验，保持兼容。"""
-    (tmp_path / "OpenBoxTest.java").write_text(_java(["alpha"]), encoding="utf-8")
-    tasks = {"tasks": [_task("OpenBoxTest.java"), _task("OpenBoxTest.java", "", "SPEC-TC-P0-001-UNIT-002")]}
+    (tmp_path / "SampleServiceTest.java").write_text(_java(["alpha"]), encoding="utf-8")
+    tasks = {"tasks": [_task("SampleServiceTest.java"), _task("SampleServiceTest.java", "", "SPEC-TC-P0-001-UNIT-002")]}
 
     result = assert_script_implementation_data(tasks, tmp_path)
 

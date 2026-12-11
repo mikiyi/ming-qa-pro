@@ -20,7 +20,7 @@
 
 - 推荐：`admin-acceptance`
 - 推荐：`cross-system`
-- 推荐：`creator-withdrawal-handoff`
+- 推荐：`admin-approval-handoff`
 - 要求：同一个 scope 不能混入多个业务流。
 
 ## 执行顺序

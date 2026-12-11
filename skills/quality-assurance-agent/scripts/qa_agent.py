@@ -24,7 +24,20 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path(__file__).resolve().parents[1]
+# 脚本目录自举。
+#
+# 标准 CPython 执行 `python .../scripts/qa_agent.py` 时会把脚本目录放进 sys.path[0]，
+# 函数内的 `from qa_core...` 才找得到。但下面三种解释器会关掉这个行为：
+#   ① Windows 嵌入式分发包（python3xx._pth）—— agent 常配便携解释器；
+#   ② `python -I`（隔离模式，3.11 起隐含 -P）；
+#   ③ PYTHONSAFEPATH=1。
+# 一旦关掉，使用者最先跑的 doctor / generate-spec-tasks 会直接
+# ModuleNotFoundError 裸崩。这里显式补回脚本目录，与标准解释器行为一致。
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+ROOT = _SCRIPT_DIR.parent
 ASSETS = ROOT / "assets"
 SKILL_VERSION = "2.0.0"
 # 8 个 skill 目录（主 skill + 7 个子 skill），安装时按此清单覆盖
@@ -737,6 +750,60 @@ def check_mojibake(args: argparse.Namespace) -> None:
         write_json(Path(args.json).resolve(), result)
     print_mojibake_summary(result)
     if args.strict and result["status"] != "passed":
+        raise SystemExit(1)
+
+
+def check_internal_refs(args: argparse.Namespace) -> None:
+    """扫描内部标识：哨兵词表（归一化后比对）+ 私有网段 IP。
+
+    词表不由仓库保管——由 ``--sentinels-env`` 或 ``--sentinels-file`` 注入。
+    两者都空时只跑通用规则并给出中文提示；``--require-sentinels`` 供 CI 主干
+    分支使用：词表没配就直接失败，避免「保护静默消失」。
+
+    命中结果只报「文件:行号:规则」，不回显命中词——CI 日志同样是公开的。
+    """
+    from qa_core.internal_refs import load_sentinels, scan_paths
+
+    sentinel_file = Path(args.sentinels_file).resolve() if args.sentinels_file else None
+    if sentinel_file is not None and not sentinel_file.exists():
+        raise QaAgentError(f"哨兵词表不存在：{sentinel_file}")
+
+    sentinels = load_sentinels(env_name=args.sentinels_env, file=sentinel_file)
+    if not sentinels:
+        hint = args.sentinels_env or "INTERNAL_SENTINELS"
+        if args.require_sentinels:
+            raise QaAgentError(
+                f"未配置哨兵词表（环境变量 {hint} 或 --sentinels-file）；--require-sentinels 下不允许空词表"
+            )
+        print(
+            f"[check-internal-refs] 未配置哨兵词表（{hint}），本轮只执行通用规则（私有网段 IP）",
+            file=sys.stderr,
+        )
+
+    roots = [Path(item) for item in args.paths] or [Path(".")]
+    result = scan_paths(
+        roots,
+        sentinels,
+        repo_root=roots[0].resolve() if len(roots) == 1 and roots[0].is_dir() else None,
+        exclude=[sentinel_file] if sentinel_file else [],
+        max_findings=args.max_findings,
+    )
+    if args.json:
+        write_json(Path(args.json).resolve(), result)
+
+    if result["status"] == "passed":
+        print(
+            f"内部标识扫描通过（{result['filesScanned']} 个文件，"
+            f"{result['sentinelsLoaded']} 条哨兵词）"
+        )
+        return
+
+    print(f"内部标识扫描未通过：{len(result['findings'])} 处命中（命中词不回显）")
+    for finding in result["findings"]:
+        print(f"  {finding['file']}:{finding['line']} [{finding['rule']}]")
+    if result.get("truncated"):
+        print("  （已达上限，其余命中被截断）")
+    if args.strict:
         raise SystemExit(1)
 
 
@@ -10549,17 +10616,17 @@ def self_test(_: argparse.Namespace) -> None:
                         "status": "passed",
                         "steps": [{"name": "h5_submit", "ok": True, "detail": "status=200"}],
                         "console": [{"type": "error", "text": "WebSocket connection to ws://127.0.0.1/_next/webpack-hmr failed"}],
-                        "requests": [{"type": "response", "url": "http://127.0.0.1:3002/api/creator/social-submissions", "status": 200}],
+                        "requests": [{"type": "response", "url": "http://127.0.0.1:3002/api/demo/items", "status": 200}],
                     },
                     "admin": {
                         "status": "passed",
                         "steps": [{"name": "admin_approve", "ok": True, "detail": "status=200"}],
                         "console": [{"type": "debug", "text": "[vite] connected."}],
-                        "requests": [{"type": "response", "url": "http://127.0.0.1:4010/api/creator-video-review/videos/1/review", "status": 200}],
+                        "requests": [{"type": "response", "url": "http://127.0.0.1:4010/api/demo/reviews/1", "status": 200}],
                     },
                     "dbFinal": {
                         "submissionId": 1,
-                        "submissionStatus": "REWARD_ISSUED",
+                        "submissionStatus": "APPROVED",
                         "reviewVideoId": 2,
                         "reviewStatus": "approved",
                         "rewardAmount": "3.00",
@@ -10749,7 +10816,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", default=".")
     p.add_argument("--context")
     p.add_argument("--existing-index")
-    p.add_argument("--module", help="逗号分隔的模块路径（如 src/main/java/.../service/impl/OpenBoxServiceImpl.java），限定风险扫描范围；未指定时回退至 git diff，无 diff 时扫描全仓库")
+    p.add_argument("--module", help="逗号分隔的模块路径（如 src/main/java/.../service/impl/DemoServiceImpl.java），限定风险扫描范围；未指定时回退至 git diff，无 diff 时扫描全仓库")
     p.add_argument("--output", default=".qa-agent/current/risk-analysis.json")
     p.set_defaults(func=analyze_risks)
 
@@ -10848,6 +10915,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-bytes", type=int, default=2_000_000)
     p.add_argument("--max-findings-per-file", type=int, default=20)
     p.set_defaults(func=check_mojibake)
+
+    p = sub.add_parser(
+        "check-internal-refs",
+        help="scan for internal identifiers (sentinel words from env/file; matches are never echoed)",
+    )
+    p.add_argument("paths", nargs="*", help="files or directories to scan; default: current directory")
+    p.add_argument(
+        "--sentinels-env",
+        default="INTERNAL_SENTINELS",
+        help="env var holding comma/newline separated sentinel words (kept out of the repo)",
+    )
+    p.add_argument("--sentinels-file", help="optional sentinel word file (one per line); keep it gitignored")
+    p.add_argument(
+        "--require-sentinels",
+        action="store_true",
+        help="fail when no sentinel words are configured (use on the main branch)",
+    )
+    p.add_argument("--json", help="optional JSON output path")
+    p.add_argument("--strict", action="store_true", help="exit non-zero when findings exist")
+    p.add_argument("--max-findings", type=int, default=50)
+    p.set_defaults(func=check_internal_refs)
 
     p = sub.add_parser("run-commands", help="run configured quality-gate commands")
     p.add_argument("--repo", default=".")

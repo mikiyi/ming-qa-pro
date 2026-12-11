@@ -7,7 +7,7 @@ Do not put pure tooling or environment checks in `cases`. Examples that belong o
 ## Language Policy
 
 - Human-readable narrative must use Simplified Chinese: `metadata.requirement`, `assumptions`, `openQuestions`, `title`, `preconditions`, `steps`, `expected`, `businessActor`, `operationPath`, `businessStateBefore`, `businessAction`, `businessStateAfter`, `businessAssertions`, and `risk`.
-- Product/domain terms may remain in their official form, for example `TikTok`, `Firebase`, `creatorId`, `REWARD_ISSUED`, `/api/creator/social-submissions`, `Playwright`, `Maven`, `Vitest`, `H5`, `Admin`, and exact UI labels or API fields.
+- Product/domain terms may remain in their official form, for example `TikTok`, `Firebase`, `orderId`, `APPROVED`, `/api/orders`, `Playwright`, `Maven`, `Vitest`, `H5`, `Admin`, and exact UI labels or API fields.
 - `source`, `traceability`, `implementation`, `command`, file paths, URLs, enum values, code symbols, account names, and raw evidence should stay exact and must not be translated if translation would reduce traceability.
 - Existing cases keep stable IDs and execution history, but their narrative fields should be translated or rewritten into Chinese before rendering `test-cases.html` for confirmation.
 

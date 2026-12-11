@@ -109,28 +109,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Fail if company-internal identifiers are present
+        env:
+          INTERNAL_SENTINELS: ${{ vars.INTERNAL_SENTINELS }}
         run: |
-          # 注意：不要把公开域名（如 qyapi.weixin.qq.com）加进哨兵列表——
-          # 它是文档里合法使用的公开 webhook 地址，真正敏感的是 key。
+          # 词表不再入库：走仓库变量 INTERNAL_SENTINELS（逗号或换行分隔）。
+          # 原先把业务词直接写在这条命令里，规则文件本身就是泄漏源——公开仓库
+          # 里的 blocklist 等于把要保护的名字公布出去。
           #
-          # 除内部项目名/业务词外，另两类也必须有，它们都曾真实漏过：
-          #   业务模块与 API 路径——从内部项目抄进测试示例时最容易带出来，而项目名
-          #   哨兵拦不住（open-box / open-by-usd 就是这么漏进回归测试注释的）。
-          #   私有网段 IP——内部主机地址贴进公开仓库就直接暴露内网拓扑。
-          #   本仓库自己的示例一律用 RFC 5737 文档网段（192.0.2.0/24 等），
-          #   所以这条 IP 规则不会误伤自家测试。
-          #   IP 段一律写成字符类 [.]，不要用反斜杠转义：模式要穿过一层 shell 再进
-          #   grep 的 argv，某些环境（Git Bash / MSYS）会把 argv 里的反斜杠吃掉，
-          #   于是 \. 退化成通配符，10:00:00 之类的文本会被误报成内网 IP。
-          SENTINELS='15993f30|algobuy|zhizhengroup|blindbox|blind_box|saas-blindbox|creative-content-bench|盲盒|开盒|open-box|open_by_usd|open-by-usd|192[.]168[.][0-9]+[.][0-9]+|10[.][0-9]+[.][0-9]+[.][0-9]+|172[.](1[6-9]|2[0-9]|3[01])[.][0-9]+[.][0-9]+'
-          if grep -rniE "$SENTINELS" \
-               --include='*.py' --include='*.md' --include='*.json' \
-               --include='*.yaml' --include='*.yml' --include='*.sh' \
-               --include='*.ps1' --include='*.cmd' --include='*.js' \
-               --exclude='ci.yml' . \
-             | grep -v '^./docs/superpowers/'; then
-            echo "::error::发现内部标识，拒绝合并"
-            exit 1
-          fi
+          # 规则引擎在 scripts/qa_core/internal_refs.py，对每行做归一化：
+          # 大小写、空白、- _ . 一律去掉再比对，所以同一标识的连字符写法、
+          # 下划线写法、驼峰写法都会命中（旧 grep 只认连字符写法，实测漏扫）。
+          # 命中结果只报「文件:行号:规则」，不回显词本身——CI 日志同样是公开的。
+          #
+          # 私有网段 IP 规则留在公开仓库（它不是秘密），用 IPv4 边界匹配，
+          # 不会把版本号/时间戳误判成 IP；示例一律用 RFC 5737 文档网段。
+          # 公开域名（如企业微信 webhook 域名）不属于哨兵，真正敏感的是 key。
+          #
+          # 未配置词表时只跑通用规则；push 到主干必须配置，否则直接失败，
+          # 避免「保护静默消失」。fork 的 PR 读不到仓库变量，只告警不阻断。
+          REQUIRE=""
+          if [ "${{ github.event_name }}" = "push" ]; then REQUIRE="--require-sentinels"; fi
+          python skills/quality-assurance-agent/scripts/qa_agent.py check-internal-refs . \
+            --sentinels-env INTERNAL_SENTINELS --strict $REQUIRE
           echo "内部标识扫描通过"

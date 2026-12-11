@@ -49,7 +49,7 @@ description: >
 读 `.qa-agent/knowledge/` 下的 `bug-pattern` 类经验，了解本项目历史上出过什么 bug、根因、修法：
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module <module> --category bug-pattern
+python "$QA_AGENT_DIR/scripts/qa_agent.py" show-knowledge --repo . --module <module> --category bug-pattern
 ```
 
 读代码时把这些历史缺陷模式当作**优先验证点**——历史上"并发扣款没加锁"出过 bug，这次扫到资金代码就重点查行锁。历史缺陷不是风险定论，而是把"盲扫"变成"带着怀疑查"。

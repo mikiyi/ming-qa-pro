@@ -71,9 +71,9 @@ description: >
 读 `.qa-agent/knowledge/` 下与本次 scope 相关的经验，指导用例设计：
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module <module> --category data-prep
-python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module <module> --category api-quirk
-python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module <module> --category test-pattern
+python "$QA_AGENT_DIR/scripts/qa_agent.py" show-knowledge --repo . --module <module> --category data-prep
+python "$QA_AGENT_DIR/scripts/qa_agent.py" show-knowledge --repo . --module <module> --category api-quirk
+python "$QA_AGENT_DIR/scripts/qa_agent.py" show-knowledge --repo . --module <module> --category test-pattern
 ```
 
 - `data-prep` 经验指导你设计用例的前置数据准备（怎么构造余额不足、已过期资产等）
@@ -103,7 +103,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module <mod
 
 ### 6. 编码检查
 
-运行 `check-mojibake` 对所有产物做编码完整性扫描。Windows 下 AI Write/Edit 工具写中文 JSON 偶发 U+FFFD 替换字符——如果检出问题，用 `python "$QA_AGENT_DIR/scripts/qa_agent.py"safe-write-json --from-stdin` 通过 Python 管道重写受损文件。
+运行 `check-mojibake` 对所有产物做编码完整性扫描。Windows 下 AI Write/Edit 工具写中文 JSON 偶发 U+FFFD 替换字符——如果检出问题，用 `python "$QA_AGENT_DIR/scripts/qa_agent.py" safe-write-json --from-stdin` 通过 Python 管道重写受损文件。
 
 ### 7. 用户确认——这是硬门禁
 
@@ -132,7 +132,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"show-knowledge --repo . --module <mod
 
 - `test-cases.json`、`test-cases.html`、`model-review.json` 全部要通过 `check-mojibake --strict`
 - 如果你用 AI 的 Write 工具直接写 `test-cases.json` 内容，写完后必须立即做 U+FFFD 检查
-- 多次出现编码损坏时改用 `python "$QA_AGENT_DIR/scripts/qa_agent.py"safe-write-json --from-stdin`（通过 Python 管道写入）
+- 多次出现编码损坏时改用 `python "$QA_AGENT_DIR/scripts/qa_agent.py" safe-write-json --from-stdin`（通过 Python 管道写入）
 
 ## 容错与降级
 

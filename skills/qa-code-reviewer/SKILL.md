@@ -28,7 +28,7 @@ description: >
 ## CLI 命令
 
 ```powershell
-python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-code-review --code-review .qa-agent/current/code-review.json --output .qa-agent/current/code-review-check.json
+python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-code-review --code-review .qa-agent/current/code-review.json --output .qa-agent/current/code-review-check.json
 ```
 
 ## 输入（越多越好，但 code 本身是核心）
@@ -40,7 +40,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-code-review --code-review .qa-
 - `.qa-agent/reports/latest-report.html`——运行证据的聚合视图
 - **最重要的：目标代码文件本身**——用 Read 工具完整阅读 scope 内的 Controller、Service、Mapper、前端页面
 
-以上路径可通过 `python "$QA_AGENT_DIR/scripts/qa_agent.py"manifest --repo .` 快速确认。
+以上路径可通过 `python "$QA_AGENT_DIR/scripts/qa_agent.py" manifest --repo .` 快速确认。
 
 ## 审查关注点
 
@@ -117,7 +117,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-code-review --code-review .qa-
 然后跑门禁：
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py"assert-code-review --code-review .qa-agent/current/code-review.json --output .qa-agent/current/code-review-check.json
+python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-code-review --code-review .qa-agent/current/code-review.json --output .qa-agent/current/code-review-check.json
 ```
 
 ## 容错与降级
