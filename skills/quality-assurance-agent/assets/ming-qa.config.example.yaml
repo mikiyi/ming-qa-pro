@@ -4,6 +4,10 @@ paths:
   # QA 衍生文件的统一测试根（测试脚本 / Playwright 运行时 / fixture）
   # 想保持旧的 tests/ 布局就改成 tests
   testsRoot: ".qa-agent/tests"
+  # 新一轮 init-project 时自动归档上一轮已完成的 current
+  autoArchive: true
+  # archive/ 最多保留多少个 zip（0=只留最新，负数=不清理）
+  archiveKeep: 10
 branch:
   pattern: "feature/ming-qa-{slug}"
 llm:

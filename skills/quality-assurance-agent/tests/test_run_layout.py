@@ -89,7 +89,7 @@ def test_archive_run_bundles_current(qa, tmp_path):
 
     qa.archive_run(argparse.Namespace(repo=str(tmp_path), clear=False))
 
-    archives = list((tmp_path / ".qa-agent" / "archive").glob("run-*.zip"))
+    archives = list((tmp_path / ".qa-agent" / "archive").glob("*.zip"))
     assert len(archives) == 1
     pointer = json.loads((tmp_path / ".qa-agent" / "archive" / "latest.json").read_text(encoding="utf-8"))
     assert pointer["fileCount"] == 2

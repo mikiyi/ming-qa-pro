@@ -19,6 +19,10 @@ paths:
   # QA 衍生文件的统一测试根：测试脚本、Playwright 运行时、fixture 都落在这里
   # 默认 .qa-agent/tests（项目根只多 .qa-agent/ 一个目录）；想保留旧的 tests/ 布局就改成 tests
   testsRoot: ".qa-agent/tests"
+  # 新一轮 init-project 时自动归档上一轮已完成的 current（有 report.html / readiness-check.json 才触发）
+  autoArchive: true
+  # archive/ 最多保留多少个 zip（0=只留最新，负数=不清理）
+  archiveKeep: 10
   # 运行态默认收敛到 .qa-agent/current（含 runs/ 与报告），一般不需要改
   # runsRoot: ".qa-agent/current/runs"
   # reportsRoot: ".qa-agent/current"

@@ -63,7 +63,7 @@ Everything lands in `.qa-agent/` inside your project.
 | `.qa-agent/config/` | Project QA configuration | ✅ |
 | `.qa-agent/knowledge/` | Project knowledge base | ✅ |
 | `.qa-agent/current/` | This run's artifacts, `runs/` evidence and `report.html` | ❌ regenerated |
-| `.qa-agent/archive/` | Zipped run snapshots (`archive-run`) | ❌ |
+| `.qa-agent/archive/` | runId-named zips + `index.json` (auto / `archive-run`) | ❌ |
 | `.qa-agent/local/` | Local credentials | ❌ |
 | `.qa-agent/tests/` | Generated test scripts and Playwright runtime | ✅ |
 

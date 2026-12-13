@@ -1413,6 +1413,10 @@ def render_config_yaml(base_branch: str, commands: dict[str, list[str]]) -> str:
         "  # QA 衍生文件的统一测试根（测试脚本 / Playwright 运行时 / fixture）",
         "  # 想保持旧的 tests/ 布局就改成 tests",
         '  testsRoot: ".qa-agent/tests"',
+        "  # 新一轮 init-project 时自动归档上一轮已完成的 current",
+        "  autoArchive: true",
+        "  # archive/ 最多保留多少个 zip（0=只留最新，负数=不清理）",
+        "  archiveKeep: 10",
         "branch:",
         '  pattern: "feature/ming-qa-{slug}"',
         "llm:",
@@ -2584,6 +2588,16 @@ def collect_context(args: argparse.Namespace) -> None:
     repo = Path(args.repo).resolve()
     if not (repo / ".git").exists():
         raise QaAgentError(f"Not a git repository: {repo}")
+    # 新一轮验收的固定入口：上一轮若已完成（有 report/readiness），先归档再重建 current
+    archived = _archive_completed_run(repo)
+    if archived:
+        print(f"已自动归档上一轮运行：{repo / archived['archive']}")
+    run_meta = ensure_run_metadata(
+        repo,
+        module=str(getattr(args, "module", "") or ""),
+        run_type=str(getattr(args, "run_type", "acceptance") or "acceptance"),
+    )
+    print(f"本轮 runId：{run_meta['runId']}")
     output = Path(args.output).resolve()
     base = args.base or "main"
     scope = build_scope_context(repo, args.scope, base, args.module, args.commit)
@@ -6535,6 +6549,11 @@ def init_project(args: argparse.Namespace) -> None:
             force=force,
         )
     )
+    # 新一轮开始前自动归档上一轮已完成的 current（可用 --no-archive 或 paths.autoArchive=false 关闭）
+    if not getattr(args, "no_archive", False):
+        archived = _archive_completed_run(repo)
+        if archived:
+            print(f"已自动归档上一轮运行：{repo / archived['archive']}")
     init_layout(
         argparse.Namespace(
             repo=str(repo),
@@ -10501,36 +10520,281 @@ def _resolve_qa_root(output: Path, repo_arg: str | None = None) -> Path:
     return output.parent.parent
 
 
-def archive_run(args: argparse.Namespace) -> None:
-    """把 .qa-agent/current/ 打包成 archive/run-<时间>.zip。
+ARCHIVE_KEEP_DEFAULT = 10
+RUN_TYPES = {"acceptance": "acceptance", "验收": "acceptance",
+             "regression": "regression", "回归": "regression",
+             "incremental": "incremental", "增量": "incremental",
+             "hotfix": "hotfix"}
 
-    current/ 是唯一的运行态目录；需要交班或留档时归档为一个文件，
-    避免历史轮次长期堆在 .qa-agent 下。默认不清理 current。
+
+def run_metadata_path(repo: Path) -> Path:
+    """当前轮次元数据文件：.qa-agent/current/run.json。"""
+    return repo / ".qa-agent" / "current" / "run.json"
+
+
+def read_run_metadata(repo: Path) -> dict[str, Any]:
+    """读取 current/run.json；缺失或损坏时返回空字典。"""
+    path = run_metadata_path(repo)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _git_head_short(repo: Path) -> str:
+    """取当前提交短哈希；取不到返回空串（不阻断流程）。"""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def new_run_id(repo: Path, module: str = "", run_type: str = "acceptance") -> str:
+    """生成 runId：{module}-{runType}-{YYYYMMDD-HHMMSS}-{seq}。
+
+    seq 用于同一天/同一秒多次执行时区分，扫描 archive 与 current 现有 runId 去重。
     """
-    repo = Path(args.repo).resolve()
+    module_slug = spec_slug(str(module)) if str(module or "").strip() else "all"
+    kind = RUN_TYPES.get(str(run_type or "").strip().lower(), "acceptance")
+    stamp = dt.datetime.now(_CN_TZ).strftime("%Y%m%d-%H%M%S")
+    base = f"{module_slug}-{kind}-{stamp}"
+    existing: set[str] = set()
+    archive_dir = repo / ".qa-agent" / "archive"
+    if archive_dir.is_dir():
+        existing.update(path.stem for path in archive_dir.glob("*.zip"))
+    current_id = str(read_run_metadata(repo).get("runId") or "")
+    if current_id:
+        existing.add(current_id)
+    seq = 1
+    run_id = f"{base}-{seq:02d}"
+    while run_id in existing:
+        seq += 1
+        run_id = f"{base}-{seq:02d}"
+    return run_id
+
+
+def ensure_run_metadata(repo: Path, *, module: str = "", run_type: str = "acceptance") -> dict[str, Any]:
+    """确保 current/run.json 存在；同一轮内重复调用不会重新生成 runId。"""
+    existing = read_run_metadata(repo)
+    if existing.get("runId"):
+        return existing
+    (repo / ".qa-agent" / "current").mkdir(parents=True, exist_ok=True)
+    kind = RUN_TYPES.get(str(run_type or "").strip().lower(), "acceptance")
+    meta = {
+        "version": "1.0",
+        "runId": new_run_id(repo, module, run_type),
+        "module": spec_slug(str(module)) if str(module or "").strip() else "all",
+        "runType": kind,
+        "startedAt": utc_now(),
+        "status": "running",
+        "gitHead": _git_head_short(repo),
+    }
+    write_json(run_metadata_path(repo), meta)
+    return meta
+
+
+def complete_run_metadata(repo: Path, gates: dict[str, Any] | None = None) -> None:
+    """报告生成后把当前轮标记为 completed，并记录门禁结论。"""
+    meta = read_run_metadata(repo)
+    if not meta.get("runId"):
+        return
+    meta["status"] = "completed"
+    meta["finishedAt"] = utc_now()
+    if gates:
+        meta["gates"] = gates
+    write_json(run_metadata_path(repo), meta)
+
+
+def _gate_summary(qa_root: Path) -> dict[str, Any]:
+    """汇总三份门禁 JSON 的结论，写入 run.json.gates。"""
+    summary: dict[str, Any] = {}
+    mapping = {
+        "completion": "completion-check.json",
+        "codeReview": "code-review-check.json",
+        "readiness": "readiness-check.json",
+    }
+    for key, name in mapping.items():
+        path = qa_root / "current" / name
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if isinstance(data, dict):
+            summary[key] = data.get("status") or data.get("verdict") or data.get("conclusion") or "unknown"
+    return summary
+
+
+def _update_archive_index(repo: Path, info: dict[str, Any]) -> None:
+    """把归档写入 archive/index.json，供检索与按轮次淘汰。"""
+    archive_dir = repo / ".qa-agent" / "archive"
+    index_path = archive_dir / "index.json"
+    data: dict[str, Any] = {"version": "1.0", "runs": []}
+    if index_path.is_file():
+        try:
+            loaded = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("runs"), list):
+                data["runs"] = loaded["runs"]
+        except (json.JSONDecodeError, OSError):
+            pass
+    meta = read_run_metadata(repo)
+    run_id = str(meta.get("runId") or Path(info["archive"]).stem)
+    entry = {
+        "runId": run_id,
+        "archive": info["archive"],
+        "module": meta.get("module", "all"),
+        "runType": meta.get("runType", "acceptance"),
+        "startedAt": meta.get("startedAt", info["createdAt"]),
+        "finishedAt": meta.get("finishedAt"),
+        "status": meta.get("status", "completed"),
+        "gates": meta.get("gates", {}),
+        "fileCount": info["fileCount"],
+        "sizeBytes": info["sizeBytes"],
+    }
+    data["runs"] = [item for item in data["runs"] if item.get("runId") != run_id]
+    data["runs"].append(entry)
+    data["runs"].sort(key=lambda item: str(item.get("startedAt") or ""))
+    write_json(index_path, data)
+
+
+def _archive_current(repo: Path) -> dict[str, Any] | None:
+    """把 current/ 打包成 archive/<runId>.zip；空目录返回 None。
+
+    优先使用 current/run.json 的 runId，缺失时回退时间戳；同名追加序号。
+    """
     current = repo / ".qa-agent" / "current"
     if not current.is_dir():
-        raise QaAgentError(f"current 目录不存在：{current}")
+        return None
+    files = [path for path in sorted(current.rglob("*")) if path.is_file()]
+    if not files:
+        return None
     archive_dir = repo / ".qa-agent" / "archive"
     archive_dir.mkdir(parents=True, exist_ok=True)
-    run_id = dt.datetime.now(_CN_TZ).strftime("%Y%m%d-%H%M%S")
-    target = archive_dir / f"run-{run_id}.zip"
-    count = 0
+    meta = read_run_metadata(repo)
+    if meta.get("runId") and meta.get("status") == "running" and (current / "report.html").is_file():
+        # 报告已产出但没走 render-report（例如手工生成）：归档前补记完成状态
+        complete_run_metadata(repo)
+        meta = read_run_metadata(repo)
+    run_id = str(meta.get("runId") or "").strip()
+    if not run_id:
+        run_id = dt.datetime.now(_CN_TZ).strftime("%Y%m%d-%H%M%S")
+    target = archive_dir / f"{run_id}.zip"
+    seq = 1
+    while target.exists():
+        target = archive_dir / f"{run_id}-{seq}.zip"
+        seq += 1
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-        for path in sorted(current.rglob("*")):
-            if path.is_file():
-                bundle.write(path, path.relative_to(current))
-                count += 1
-    write_json(archive_dir / "latest.json", {
-        "version": "1.0",
+        for path in files:
+            bundle.write(path, path.relative_to(current))
+    info = {
         "archive": str(target.relative_to(repo)).replace("\\", "/"),
-        "fileCount": count,
+        "fileCount": len(files),
         "sizeBytes": target.stat().st_size,
         "createdAt": utc_now(),
-    })
-    print(f"已归档 {count} 个文件：{target}")
+    }
+    _update_archive_index(repo, info)
+    write_json(archive_dir / "latest.json", {"version": "1.0", **info})
+    return info
+
+
+def _prune_archives(repo: Path, keep: int) -> list[str]:
+    """只保留最近 keep 个归档 zip；keep=0 等价只留最新，负数表示不清理。
+
+    排序优先用 index.json 的 startedAt，缺失时回退文件 mtime。
+    """
+    if keep < 0:
+        return []
+    archive_dir = repo / ".qa-agent" / "archive"
+    if not archive_dir.is_dir():
+        return []
+    index_path = archive_dir / "index.json"
+    index_data: dict[str, Any] = {"version": "1.0", "runs": []}
+    started_at: dict[str, str] = {}
+    if index_path.is_file():
+        try:
+            loaded = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("runs"), list):
+                index_data = loaded
+                for item in loaded["runs"]:
+                    if isinstance(item, dict) and item.get("archive"):
+                        started_at[Path(str(item["archive"])).name] = str(item.get("startedAt") or "")
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    def sort_key(path: Path) -> str:
+        return started_at.get(path.name) or dt.datetime.fromtimestamp(path.stat().st_mtime).isoformat()
+
+    archives = sorted(archive_dir.glob("*.zip"), key=sort_key)
+    victims = archives[:-keep] if keep > 0 else archives[:-1]
+    removed: list[str] = []
+    removed_names: set[str] = set()
+    for path in victims:
+        path.unlink()
+        removed.append(str(path.relative_to(repo)).replace("\\", "/"))
+        removed_names.add(path.name)
+    if removed_names and index_path.is_file():
+        index_data["runs"] = [
+            item for item in index_data.get("runs", [])
+            if not (isinstance(item, dict) and Path(str(item.get("archive", ""))).name in removed_names)
+        ]
+        write_json(index_path, index_data)
+    return removed
+
+
+def _archive_completed_run(repo: Path) -> dict[str, Any] | None:
+    """新一轮开始前，自动归档上一轮已完成的运行态并清空 current/。
+
+    仅当 current/ 存在完成标志（report.html 或 readiness-check.json）时才动手，
+    避免把做到一半的进度归档掉。paths.autoArchive=false 可关闭。
+    """
+    auto = str(get_paths_config(repo).get("autoArchive", "true")).strip().lower()
+    if auto in {"false", "no", "0", "off"}:
+        return None
+    current = repo / ".qa-agent" / "current"
+    if not any((current / name).is_file() for name in ("report.html", "readiness-check.json")):
+        return None
+    info = _archive_current(repo)
+    if info is None:
+        return None
+    for path in current.iterdir():
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    (current / "runs").mkdir(parents=True, exist_ok=True)
+    info["cleared"] = True
+    keep = int(get_paths_config(repo).get("archiveKeep", ARCHIVE_KEEP_DEFAULT))
+    removed = _prune_archives(repo, keep)
+    if removed:
+        info["pruned"] = removed
+    return info
+
+
+def archive_run(args: argparse.Namespace) -> None:
+    """把 .qa-agent/current/ 打包成 archive/run-<时间>.zip。"""
+    repo = Path(args.repo).resolve()
+    if not (repo / ".qa-agent" / "current").is_dir():
+        raise QaAgentError(f"current 目录不存在：{repo / '.qa-agent' / 'current'}")
+    info = _archive_current(repo)
+    if info is None:
+        raise QaAgentError("current 目录为空，无需归档")
+    print(f"已归档 {info['fileCount']} 个文件：{repo / info['archive']}")
+    keep = getattr(args, "keep", None)
+    if keep is None:
+        keep = int(get_paths_config(repo).get("archiveKeep", ARCHIVE_KEEP_DEFAULT))
+    removed = _prune_archives(repo, keep)
+    if removed:
+        print(f"已清理 {len(removed)} 个旧归档（保留最近 {keep} 个）")
     if getattr(args, "clear", False):
-        for path in current.iterdir():
+        for path in (repo / ".qa-agent" / "current").iterdir():
             if path.name == "runs":
                 continue
             if path.is_dir():
@@ -10538,6 +10802,141 @@ def archive_run(args: argparse.Namespace) -> None:
             else:
                 path.unlink()
         print("已清理 current/（保留 runs/）")
+
+
+def _path_usage(path: Path) -> tuple[int, int]:
+    """返回（文件数, 字节数）。"""
+    if path.is_file():
+        return 1, path.stat().st_size
+    files = [item for item in path.rglob("*") if item.is_file()]
+    return len(files), sum(item.stat().st_size for item in files)
+
+
+def clean_artifacts(args: argparse.Namespace) -> None:
+    """只清理可重建的临时/缓存/运行时/旧布局产物。
+
+    持久化资产（config/cases/spec-tasks/knowledge/...）与运行态 current/ 永不在此删除；
+    默认 dry-run，加 --yes 才执行。
+    """
+    repo = Path(args.repo).resolve()
+    qa_root = repo / ".qa-agent"
+    targets: dict[str, list[Path]] = {}
+    if getattr(args, "tmp", False):
+        targets["tmp"] = [qa_root / "tmp"]
+    if getattr(args, "cache", False):
+        targets["cache"] = [qa_root / "cache"]
+    if getattr(args, "runtime", False):
+        playwright_dir = get_playwright_dir(repo)
+        targets["runtime"] = [
+            playwright_dir / "node_modules",
+            playwright_dir / "playwright-report",
+            playwright_dir / "test-results",
+        ]
+    if getattr(args, "legacy", False):
+        # 旧运行态目录；repo/tests 属持久化资产，迁移走 migrate-layout
+        targets["legacy"] = [qa_root / "runs", qa_root / "reports"]
+    if getattr(args, "archive", False):
+        targets["archive"] = [qa_root / "archive"]
+    if not targets:
+        raise QaAgentError("请至少指定一项：--tmp / --cache / --runtime / --legacy / --archive")
+
+    rows = []
+    for category, paths in targets.items():
+        for path in paths:
+            if not path.exists():
+                continue
+            files, size = _path_usage(path)
+            if files == 0:
+                continue
+            rows.append({"category": category, "path": str(path), "files": files, "bytes": size})
+    if not rows:
+        print("没有可清理的产物")
+        return
+    for row in rows:
+        print(f"[{row['category']}] {row['path']}  文件 {row['files']} 个，{row['bytes'] / 1048576:.2f} MB")
+    total_files = sum(row["files"] for row in rows)
+    total_bytes = sum(row["bytes"] for row in rows)
+    print(f"合计：{total_files} 个文件，{total_bytes / 1048576:.2f} MB")
+    if not getattr(args, "yes", False):
+        print("dry-run：未删除任何文件；确认后加 --yes 执行")
+        return
+    for row in rows:
+        path = Path(row["path"])
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    print(f"已清理 {len(rows)} 个目录/文件")
+
+
+def migrate_layout(args: argparse.Namespace) -> None:
+    """把旧布局迁移到 current/runs、archive/ 与统一测试根；默认 dry-run。"""
+    repo = Path(args.repo).resolve()
+    qa_root = repo / ".qa-agent"
+    current_runs = qa_root / "current" / "runs"
+    actions: list[dict[str, Any]] = []
+
+    legacy_runs = qa_root / "runs"
+    if legacy_runs.is_dir():
+        for path in sorted(legacy_runs.iterdir()):
+            target = current_runs / path.name
+            if target.exists():
+                actions.append({"action": "skip", "source": str(path), "target": str(target),
+                                "reason": "目标已存在，避免覆盖"})
+                continue
+            actions.append({"action": "move", "source": str(path), "target": str(target)})
+
+    legacy_reports = qa_root / "reports"
+    if legacy_reports.is_dir() and any(item.is_file() for item in legacy_reports.rglob("*")):
+        stamp = dt.datetime.now(_CN_TZ).strftime("%Y%m%d-%H%M%S")
+        archive_target = qa_root / "archive" / f"legacy-reports-{stamp}.zip"
+        seq = 1
+        while archive_target.exists():
+            archive_target = qa_root / "archive" / f"legacy-reports-{stamp}-{seq}.zip"
+            seq += 1
+        actions.append({"action": "zip", "source": str(legacy_reports), "target": str(archive_target)})
+
+    legacy_tests = repo / "tests"
+    tests_root = get_tests_root(repo)
+    if legacy_tests.is_dir() and legacy_tests.resolve() != tests_root.resolve():
+        # 只迁移 QA 生成的结构（以 e2e fixture 为标志），不碰被测工程自己的 tests/
+        marker = legacy_tests / "e2e" / "lib" / "e2e-fixture.js"
+        if marker.is_file():
+            if tests_root.exists():
+                actions.append({"action": "skip", "source": str(legacy_tests), "target": str(tests_root),
+                                "reason": "统一测试根已存在，请手工合并"})
+            else:
+                actions.append({"action": "move", "source": str(legacy_tests), "target": str(tests_root)})
+
+    if not actions:
+        print("没有需要迁移的旧布局产物")
+        return
+    for item in actions:
+        detail = item.get("target", "") if item["action"] != "skip" else item.get("reason", "")
+        print(f"[{item['action']}] {item['source']} -> {detail}")
+    if not getattr(args, "yes", False):
+        print("dry-run：未做任何改动；确认后加 --yes 执行")
+        return
+    for item in actions:
+        if item["action"] == "move":
+            target = Path(item["target"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(item["source"], str(target))
+        elif item["action"] == "zip":
+            source = Path(item["source"])
+            target = Path(item["target"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                for path in source.rglob("*"):
+                    if path.is_file():
+                        bundle.write(path, path.relative_to(source))
+            shutil.rmtree(source)
+    if legacy_runs.is_dir() and not any(legacy_runs.iterdir()):
+        legacy_runs.rmdir()
+    write_json(qa_root / "layout-migration.json", {
+        "version": "1.0", "migratedAt": utc_now(), "actions": actions,
+    })
+    print(f"迁移完成，记录：{qa_root / 'layout-migration.json'}")
 
 
 def render_report(args: argparse.Namespace) -> None:
@@ -10722,20 +11121,13 @@ def render_report(args: argparse.Namespace) -> None:
     output.write_text(html_doc, encoding="utf-8")
     enforce_no_mojibake(output, allow_mojibake=getattr(args, "allow_mojibake", False))
     print(f"已写入 HTML 报告：{output}")
-
-    # 方案 A：当指定 --module 和 --run-type 时，额外输出归档副本
-    module = getattr(args, "module", None)
-    run_type = getattr(args, "run_type", None)
-    if module and run_type:
-        # 归档文件名同样由 --module / --run-type 拼出来，必须过与知识库同一套校验，
-        # 否则 `--module ../x` 能把副本写到 reports/ 之外。
-        safe_module = safe_name_slug(module, label="模块名")
-        safe_run_type = safe_name_slug(run_type, label="运行类型")
-        ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        archive_name = f"{safe_module}-{safe_run_type}-{ts}.html"
-        archive_path = output.parent / archive_name
-        archive_path.write_text(html_doc, encoding="utf-8")
-        print(f"已归档副本：{archive_path}")
+    # 报告是单文件；历史留档统一走 archive-run / 新一轮自动归档（S2/S3）
+    ensure_run_metadata(
+        qa_root.parent,
+        module=str(getattr(args, "module", "") or ""),
+        run_type=str(getattr(args, "run_type", "") or "acceptance"),
+    )
+    complete_run_metadata(qa_root.parent, _gate_summary(qa_root))
 
 
 def _check_sc001_pass_rate(latest_run: dict, report_html: str) -> dict | None:
@@ -11682,6 +12074,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="覆盖已生成的模板和 profile（不会覆盖本地密钥文件）")
     p.add_argument("--root-gitignore", action="store_true", help="追加推荐的根目录 .gitignore 片段")
     p.add_argument("--track-reports", action="store_true", help="把 current/report*.html 纳入 git 跟踪（默认忽略）")
+    p.add_argument("--no-archive", action="store_true", help="不自动归档上一轮已完成的 current（默认会自动归档）")
     p.add_argument("--agent", default=AGENT_CLAUDE, type=normalize_agent_name, choices=list(AGENT_CHOICES),
                    help="Agent 类型：claude-code / codex / both（两者都装，不覆盖已存在的）。兼容旧名 claude")
     p.add_argument("--verify-mysql-mcp", action="store_true", help="初始化后短暂启动 mysql_mcp 以验证数据库连通性")
@@ -11745,6 +12138,8 @@ def build_parser() -> argparse.ArgumentParser:
         ],
     )
     p.add_argument("--module")
+    p.add_argument("--run-type", default="acceptance", choices=["acceptance", "regression", "incremental", "hotfix"],
+                   help="写入 current/run.json 的轮次类型，用于同日多轮区分")
     p.add_argument("--commit")
     p.add_argument("--output", default=".qa-agent/current/context.json")
     p.add_argument("--doc-limit", type=int, default=12000)
@@ -12068,8 +12463,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("archive-run", help="把 current/ 打包成 archive/run-<时间>.zip")
     p.add_argument("--repo", default=".")
+    p.add_argument("--keep", type=int, default=None,
+                   help="归档后保留最近 N 个 zip（默认读 paths.archiveKeep，缺省 10；0=只留最新，负数=不清理）")
     p.add_argument("--clear", action="store_true", help="归档后清理 current/（保留 runs/）")
     p.set_defaults(func=archive_run)
+
+    p = sub.add_parser("clean", help="清理可重建的临时/缓存/运行时/旧布局产物（默认 dry-run）")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--tmp", action="store_true", help=".qa-agent/tmp")
+    p.add_argument("--cache", action="store_true", help=".qa-agent/cache")
+    p.add_argument("--runtime", action="store_true", help="Playwright node_modules / playwright-report / test-results")
+    p.add_argument("--legacy", action="store_true", help="旧 .qa-agent/runs 与 .qa-agent/reports")
+    p.add_argument("--archive", action="store_true", help="清空 archive/ 下的历史归档")
+    p.add_argument("--yes", action="store_true", help="真正执行删除（默认只预览）")
+    p.set_defaults(func=clean_artifacts)
+
+    p = sub.add_parser("migrate-layout", help="迁移旧 runs/reports/tests 布局（默认 dry-run）")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--yes", action="store_true", help="真正执行迁移（默认只预览）")
+    p.set_defaults(func=migrate_layout)
 
     p = sub.add_parser("render-report", help="render self-contained HTML report")
     p.add_argument("--cases")
@@ -12083,12 +12495,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", help="默认 current/report.html（可用 paths.reportsRoot 覆盖）")
     p.add_argument("--repo", help="仓库根目录（用于定位 .qa-agent；默认从 --output 向上查找）")
     p.add_argument("--title")
-    # 归档副本功能（见 render_report 尾部的「方案 A」）一直没被接出来：
-    # 实现里用 getattr(args, "module"/"run_type") 取值，而这两个参数从未注册，
-    # 所以永远取到 None——文档里写的「渲染时通过 --module --run-type 自动生成归档副本」
-    # 实际不生效，使用者只能自己 cp。
-    p.add_argument("--module", help="模块名；与 --run-type 一起给出时额外输出归档副本 {module}-{runType}-{时间戳}.html")
-    p.add_argument("--run-type", dest="run_type", help="运行类型（如 acceptance / regression）")
+    # 归档副本功能已移除：报告只输出单文件，历史留档走 archive-run / 自动归档
+    p.add_argument("--module", help="模块名；写入 current/run.json 的 module，用于 runId 与归档名")
+    p.add_argument("--run-type", dest="run_type", help="轮次类型（acceptance / regression / incremental / hotfix）")
     p.add_argument("--allow-mojibake", action="store_true", help="do not fail if rendered HTML contains known raw mojibake evidence")
     p.set_defaults(func=render_report)
 

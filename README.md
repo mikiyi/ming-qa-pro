@@ -66,7 +66,7 @@ agent 会自动初始化项目、体检环境、按验收范围装好需要的�
 | `.qa-agent/fixtures/` | 账号/服务示例模板 | ✅ |
 | `.qa-agent/knowledge/` | 项目经验库 | ✅ |
 | `.qa-agent/current/` | 本轮运行产物、`runs/` 证据与 `report.html` | ❌ 需重新生成 |
-| `.qa-agent/archive/` | 归档的单轮 zip（`archive-run`） | ❌ |
+| `.qa-agent/archive/` | 按 runId 归档的 zip + `index.json`（自动 / `archive-run`） | ❌ |
 | `.qa-agent/local/` | 本地账号密码 | ❌ |
 | `.qa-agent/tests/` | 测试脚本与 Playwright 运行时 | ✅ |
 

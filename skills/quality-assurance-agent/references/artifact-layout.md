@@ -2,6 +2,8 @@
 
 Use this layout to keep `.qa-agent` predictable and gitignore-friendly. Do not scatter JSON/HTML files directly under `.qa-agent/`.
 
+For the full lifecycle model (assets vs runtime vs archive vs disposable, runId rules, cleanup boundaries), see [docs/artifact-lifecycle.md](../../../docs/artifact-lifecycle.md).
+
 ## Tracked Project Knowledge
 
 Commit these directories when they contain sanitized project knowledge:
@@ -16,8 +18,8 @@ Commit these directories when they contain sanitized project knowledge:
 
 Ignore these by default:
 
-- `.qa-agent/current/`: the single runtime directory — current-run context, indexes, working cases, risk analysis, model review, spec tasks, gate outputs, `runs/` execution evidence, and `report.html`.
-- `.qa-agent/archive/`: zipped run snapshots created by `archive-run` (`run-<timestamp>.zip`); use it instead of keeping many historical folders.
+- `.qa-agent/current/`: the single runtime directory — current-run `run.json` (runId/module/runType/gates), context, indexes, working cases, risk analysis, model review, spec tasks, gate outputs, `runs/` execution evidence, and `report.html`.
+- `.qa-agent/archive/`: zipped run snapshots named by runId (`<module>-<runType>-<timestamp>-<seq>.zip`) plus `index.json`. `init-project` / `collect-context` automatically archive a completed `current/` before a new round, keeping the latest `paths.archiveKeep` (default 10) archives; `archive-run` does it manually.
 - `.qa-agent/cache/` and `.qa-agent/tmp/`: temporary data.
 - `.qa-agent/local/`: local-only `.env`, account references, and service URLs. Never commit real secrets.
 - Legacy `.qa-agent/runs/` and `.qa-agent/reports/` are still read for projects created before the layout change; new writes go to `current/`.

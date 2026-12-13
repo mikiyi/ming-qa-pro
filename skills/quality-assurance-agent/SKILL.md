@@ -107,7 +107,7 @@ json，原始 manifest 只列路径——判断「上一轮走到哪、缺什么
 收窄了什么范围要如实写进报告，别让读者以为跑了全量。
 
 1. 明确 scope：用户提到了什么需求、模块、diff、branch、PR 还是业务流程。如果 scope 涉及真实本地 E2E（需前后端联调+浏览器操作），先读取 `references/real-local-e2e.md` 了解特殊流程。
-2. 如果 `.qa-agent/config`、`.qa-agent/cases`、`.qa-agent/local` 或 `.qa-agent/current` 目录不存在，先运行 `init-project`。
+2. 如果 `.qa-agent/config`、`.qa-agent/cases`、`.qa-agent/local` 或 `.qa-agent/current` 目录不存在，先运行 `init-project`。`init-project` 与 `collect-context` 都会自动归档上一轮已完成的 `current/`（有 `report.html` 或 `readiness-check.json` 才触发，保留最近 `paths.archiveKeep` 个 zip）；不想自动归档用 `--no-archive` 或 `paths.autoArchive: false`。
 3. 运行 `doctor --strict --check-services` 检查环境可达性。前后端服务不可达则先尝试启动（`--auto-start`）。必须修复项清零前不进入风险分析。
    - **必须项里如果有本次 scope 根本不需要的**（典型：项目没有前端，而 `web` 服务是 init 自动探测出来的），不要卡在这里，也不要绕过去装看不见。用 `--ignore <检查名>` **显式豁免**，例如 `doctor --repo . --strict --check-services --ignore service:web:reachable`。
    - 豁免必须留痕：把「豁免了哪一项、为什么本次不需要」记进 `.qa-agent/current/environment-checks.json`，并**如实告诉用户豁免了什么**——豁免是用户知情下的取舍，不是悄悄跳过。
@@ -238,10 +238,11 @@ json，原始 manifest 只列路径——判断「上一轮走到哪、缺什么
 ### 产物目录约定
 
 - **长期保留（提交版本库）**：`.qa-agent/config/`、`.qa-agent/cases/`、`.qa-agent/profiles/`、`.qa-agent/risk-rules/`、`.qa-agent/fixtures/`（脱敏后）。
-- **当前运行产物**：`.qa-agent/current/`（context、risk-analysis、test-cases、spec-tasks、completion-check、code-review、readiness-check、report.html）。
+- **当前运行产物**：`.qa-agent/current/`（`run.json` 轮次元数据、context、risk-analysis、test-cases、spec-tasks、completion-check、code-review、readiness-check、report.html）。
 - **执行证据**：`.qa-agent/current/runs/`。
 - **报告**：`.qa-agent/current/report.html`（默认忽略；需要跨提交留痕时用 `init-project --track-reports`，需要保留历史轮次时用 `archive-run`）。
-- **运行临时文件**：`.qa-agent/archive/`、`.qa-agent/cache/`、`.qa-agent/tmp/`。
+- **归档**：`.qa-agent/archive/<runId>.zip` + `index.json`；新一轮开始时自动归档，默认保留最近 10 个。
+- **运行临时文件**：`.qa-agent/cache/`、`.qa-agent/tmp/`，可用 `clean` 清理。
 - 不在 `.qa-agent/` 根目录下直接写新文件。
 
 ### 就绪判定语言

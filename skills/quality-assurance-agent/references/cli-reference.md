@@ -33,6 +33,8 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" check-internal-refs . --strict \
 
 ```powershell
 python "$QA_AGENT_DIR/scripts/qa_agent.py" init-project --repo .
+# 上一轮已完成（有 current/report.html 或 readiness-check.json）时，会自动归档到 archive/ 并清空 current
+# 关闭自动归档：--no-archive，或配置 paths.autoArchive: false
 python "$QA_AGENT_DIR/scripts/qa_agent.py" doctor --repo . --strict --check-services --json .qa-agent/current/environment-checks.json
 ```
 
@@ -119,9 +121,26 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-report-freshness --report .qa-
 python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-readiness --completion-check .qa-agent/current/completion-check.json --code-review .qa-agent/current/code-review.json --evidence-integrity-check .qa-agent/current/evidence-integrity-check.json --report .qa-agent/current/report.html --report-freshness-check .qa-agent/current/report-freshness-check.json --output .qa-agent/current/readiness-check.json
 python "$QA_AGENT_DIR/scripts/qa_agent.py" render-report --cases .qa-agent/current/test-cases.json --run .qa-agent/current/latest-run.json --spec-tasks .qa-agent/current/test-spec-tasks.json --completion-check .qa-agent/current/completion-check.json --risk-analysis .qa-agent/current/risk-analysis.json --code-review .qa-agent/current/code-review.json --readiness-check .qa-agent/current/readiness-check.json --output .qa-agent/current/report.html
 python "$QA_AGENT_DIR/scripts/qa_agent.py" check-mojibake .qa-agent/current/report.html .qa-agent/current/completion-check.json .qa-agent/current/readiness-check.json --strict
-# 归档报告（手动生成时间戳副本）：
-python -c "import shutil,datetime;ts=datetime.datetime.now().strftime('%Y%m%d-%H%M%S');shutil.copy2('.qa-agent/current/report.html',f'.qa-agent/archive/report-{ts}.html')"
+# 归档当前轮（zip 名取 current/run.json 的 runId）
+python "$QA_AGENT_DIR/scripts/qa_agent.py" archive-run --repo . --keep 5
 ```
 
 `assert-completion` / `assert-code-review` / `assert-readiness` 通过后，用 `render-report` 渲染
-`current/report.html`；需要保留历史轮次时用 `archive-run` 归档为 `archive/run-<时间>.zip`。
+`current/report.html`；需要保留历史轮次时用 `archive-run` 归档为 `archive/<runId>.zip`。
+
+## 轮次与清理
+
+```bash
+# 新一轮开始前先归档上一轮，并生成 current/run.json（runId 用于同日多轮区分）
+python "$QA_AGENT_DIR/scripts/qa_agent.py" collect-context --repo . --module order --run-type regression
+
+# 清理临时/缓存/Playwright 运行时（默认 dry-run，确认后加 --yes）
+python "$QA_AGENT_DIR/scripts/qa_agent.py" clean --repo . --tmp --cache --runtime
+python "$QA_AGENT_DIR/scripts/qa_agent.py" clean --repo . --tmp --cache --runtime --yes
+
+# 迁移旧布局：runs/ → current/runs/，reports/ → archive/legacy-reports-*.zip，QA 生成的 tests/ → 统一测试根
+python "$QA_AGENT_DIR/scripts/qa_agent.py" migrate-layout --repo .
+python "$QA_AGENT_DIR/scripts/qa_agent.py" migrate-layout --repo . --yes
+```
+
+产物分类、runId 规则与清理边界见 `docs/artifact-lifecycle.md`。
