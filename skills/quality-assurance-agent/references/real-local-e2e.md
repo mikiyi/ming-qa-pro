@@ -6,7 +6,7 @@ Use this reference when QA runs against local H5/Admin/Backend services and a te
 
 1. Run `check-local-stack --repo . --json .qa-agent/current/local-stack-check.json` before browser automation.
 2. Execute browser flows without API route mocks for the primary business path.
-3. Store raw evidence in `.qa-agent/runs/<timestamp>/`: screenshots, request/console JSON, DB verification JSON, and supplemental logs.
+3. Store raw evidence in `.qa-agent/current/runs/<timestamp>/`: screenshots, request/console JSON, DB verification JSON, and supplemental logs.
 4. Summarize the run as `real-local-e2e-summary.json`.
 5. Render with `render-real-local-e2e-report --run ... --normalized-json ... --output ...`.
 6. Run `check-mojibake --strict` on the report and normalized JSON.

@@ -11,8 +11,8 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" manifest --repo .
 # 加载 .qa-agent/local/.env 并执行测试脚本（自动处理 CRLF/变量传递/日志）
 python "$QA_AGENT_DIR/scripts/qa_agent.py" run-with-env --repo . --script <脚本相对路径> [--extra KEY=VAL]...
 
-# 在 playwrightDir（默认 tests/）执行 Playwright spec，并写 run 证据（log+sidecar，供 aggregate-runs 自动聚合）
-python "$QA_AGENT_DIR/scripts/qa_agent.py" run-e2e --repo . --spec tests/e2e/<module>/<case-id>.spec.ts [--extra KEY=VAL]...
+# 在 playwrightDir（默认 .qa-agent/tests，由 paths.testsRoot / paths.playwrightDir 决定）执行 Playwright spec，并写 run 证据（log+sidecar，供 aggregate-runs 自动聚合）
+python "$QA_AGENT_DIR/scripts/qa_agent.py" run-e2e --repo . --spec .qa-agent/tests/e2e/<module>/<case-id>.spec.ts [--extra KEY=VAL]...
 
 # 安全写入 JSON 文件（规避 Windows Write 工具的中文 U+FFFD 编码损坏）
 python3 -c "..." | python "$QA_AGENT_DIR/scripts/qa_agent.py" safe-write-json <目标路径> --from-stdin
@@ -98,8 +98,8 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-oracle-mapping --risk-analysis
 ## 阶段 4：执行与修复
 
 ```powershell
-python "$QA_AGENT_DIR/scripts/qa_agent.py" run-loop --repo . --config .qa-agent/config/qa-agent.config.yaml --output .qa-agent/runs/latest-run.json
-python "$QA_AGENT_DIR/scripts/qa_agent.py" update-results --cases .qa-agent/current/test-cases.json --run .qa-agent/runs/latest-run.json
+python "$QA_AGENT_DIR/scripts/qa_agent.py" run-loop --repo . --config .qa-agent/config/qa-agent.config.yaml --output .qa-agent/current/runs/latest-run.json
+python "$QA_AGENT_DIR/scripts/qa_agent.py" update-results --cases .qa-agent/current/test-cases.json --run .qa-agent/current/runs/latest-run.json
 python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-completion --cases .qa-agent/current/test-cases.json --spec-tasks .qa-agent/current/test-spec-tasks.json --priorities P0,P1,P2 --min-specs-by-priority P0=1,P1=1,P2=1 --output .qa-agent/current/completion-check.json
 ```
 
@@ -114,14 +114,14 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-code-review --code-review .qa-
 ```powershell
 python "$QA_AGENT_DIR/scripts/qa_agent.py" aggregate-runs --repo . --output .qa-agent/current/latest-run.json
 python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-evidence-integrity --cases .qa-agent/current/test-cases.json --spec-tasks .qa-agent/current/test-spec-tasks.json --run .qa-agent/current/latest-run.json --code-review .qa-agent/current/code-review.json --output .qa-agent/current/evidence-integrity-check.json
-python "$QA_AGENT_DIR/scripts/qa_agent.py" render-report --cases .qa-agent/current/test-cases.json --run .qa-agent/current/latest-run.json --spec-tasks .qa-agent/current/test-spec-tasks.json --completion-check .qa-agent/current/completion-check.json --risk-analysis .qa-agent/current/risk-analysis.json --code-review .qa-agent/current/code-review.json --output .qa-agent/reports/latest-report.html
-python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-report-freshness --report .qa-agent/reports/latest-report.html --cases .qa-agent/current/test-cases.json --spec-tasks .qa-agent/current/test-spec-tasks.json --completion-check .qa-agent/current/completion-check.json --risk-analysis .qa-agent/current/risk-analysis.json --code-review .qa-agent/current/code-review.json --output .qa-agent/current/report-freshness-check.json
-python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-readiness --completion-check .qa-agent/current/completion-check.json --code-review .qa-agent/current/code-review.json --evidence-integrity-check .qa-agent/current/evidence-integrity-check.json --report .qa-agent/reports/latest-report.html --report-freshness-check .qa-agent/current/report-freshness-check.json --output .qa-agent/current/readiness-check.json
-python "$QA_AGENT_DIR/scripts/qa_agent.py" render-report --cases .qa-agent/current/test-cases.json --run .qa-agent/current/latest-run.json --spec-tasks .qa-agent/current/test-spec-tasks.json --completion-check .qa-agent/current/completion-check.json --risk-analysis .qa-agent/current/risk-analysis.json --code-review .qa-agent/current/code-review.json --readiness-check .qa-agent/current/readiness-check.json --output .qa-agent/reports/latest-report.html
-python "$QA_AGENT_DIR/scripts/qa_agent.py" check-mojibake .qa-agent/reports/latest-report.html .qa-agent/current/completion-check.json .qa-agent/current/readiness-check.json --strict
+python "$QA_AGENT_DIR/scripts/qa_agent.py" render-report --cases .qa-agent/current/test-cases.json --run .qa-agent/current/latest-run.json --spec-tasks .qa-agent/current/test-spec-tasks.json --completion-check .qa-agent/current/completion-check.json --risk-analysis .qa-agent/current/risk-analysis.json --code-review .qa-agent/current/code-review.json --output .qa-agent/current/report.html
+python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-report-freshness --report .qa-agent/current/report.html --cases .qa-agent/current/test-cases.json --spec-tasks .qa-agent/current/test-spec-tasks.json --completion-check .qa-agent/current/completion-check.json --risk-analysis .qa-agent/current/risk-analysis.json --code-review .qa-agent/current/code-review.json --output .qa-agent/current/report-freshness-check.json
+python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-readiness --completion-check .qa-agent/current/completion-check.json --code-review .qa-agent/current/code-review.json --evidence-integrity-check .qa-agent/current/evidence-integrity-check.json --report .qa-agent/current/report.html --report-freshness-check .qa-agent/current/report-freshness-check.json --output .qa-agent/current/readiness-check.json
+python "$QA_AGENT_DIR/scripts/qa_agent.py" render-report --cases .qa-agent/current/test-cases.json --run .qa-agent/current/latest-run.json --spec-tasks .qa-agent/current/test-spec-tasks.json --completion-check .qa-agent/current/completion-check.json --risk-analysis .qa-agent/current/risk-analysis.json --code-review .qa-agent/current/code-review.json --readiness-check .qa-agent/current/readiness-check.json --output .qa-agent/current/report.html
+python "$QA_AGENT_DIR/scripts/qa_agent.py" check-mojibake .qa-agent/current/report.html .qa-agent/current/completion-check.json .qa-agent/current/readiness-check.json --strict
 # 归档报告（手动生成时间戳副本）：
-python -c "import shutil,datetime;ts=datetime.datetime.now().strftime('%Y%m%d-%H%M%S');shutil.copy2('.qa-agent/reports/latest-report.html',f'.qa-agent/reports/{module}-{runType}-{ts}.html')"
+python -c "import shutil,datetime;ts=datetime.datetime.now().strftime('%Y%m%d-%H%M%S');shutil.copy2('.qa-agent/current/report.html',f'.qa-agent/archive/report-{ts}.html')"
 ```
 
 `assert-completion` / `assert-code-review` / `assert-readiness` 通过后，用 `render-report` 渲染
-`latest-report.html`，再用 `python shutil.copy2` 生成带时间戳的归档副本。
+`current/report.html`；需要保留历史轮次时用 `archive-run` 归档为 `archive/run-<时间>.zip`。

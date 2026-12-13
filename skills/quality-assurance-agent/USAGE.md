@@ -65,8 +65,8 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" init-project --repo .
 - `.qa-agent/fixtures/`
 - `.qa-agent/local/`
 - `.qa-agent/current/`
-- `.qa-agent/runs/`
-- `.qa-agent/reports/`
+- `.qa-agent/current/runs/`
+- `.qa-agent/current/report.html`
 
 然后只填写本地文件：
 
@@ -157,8 +157,8 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" init-project --repo . --verify-mysql-
 
 - `.qa-agent/local/`
 - `.qa-agent/current/`
-- `.qa-agent/runs/`
-- `.qa-agent/reports/`（默认忽略；报告含执行日志/内网地址，需要留痕时用 `init-project --track-reports` 显式纳入跟踪）
+- `.qa-agent/current/runs/`
+- `.qa-agent/current/report.html`（默认忽略；报告含执行日志/内网地址，需要留痕时用 `init-project --track-reports`，历史轮次用 `archive-run`）
 - `.qa-agent/archive/`
 - `.qa-agent/cache/`
 - `.qa-agent/tmp/`
@@ -194,7 +194,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" run-commands --repo . --config .qa-ag
 ### 只跑 E2E
 
 ```bash
-python "$QA_AGENT_DIR/scripts/qa_agent.py" run-loop --repo . --config .qa-agent/config/qa-agent.config.yaml --gates e2e --output .qa-agent/runs/latest-run.json
+python "$QA_AGENT_DIR/scripts/qa_agent.py" run-loop --repo . --config .qa-agent/config/qa-agent.config.yaml --gates e2e --output .qa-agent/current/runs/latest-run.json
 ```
 
 ## 7. 新增工具命令
@@ -209,7 +209,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" run-with-env --repo . --script tests/
 python "$QA_AGENT_DIR/scripts/qa_agent.py" run-with-env --repo . --script tests/api/order/tc-p0-001.sh --dry-run   # 仅打印命令不执行
 ```
 
-日志自动写入 `.qa-agent/runs/run-<case-id>-<slug>-<毫秒时间戳>.log`，并在同目录写一份
+日志自动写入 `.qa-agent/current/runs/run-<case-id>-<slug>-<毫秒时间戳>.log`，并在同目录写一份
 `run-*.meta.json` sidecar（聚合的唯一事实源）。时间戳精确到毫秒，同一秒内连续执行
 两次不会互相覆盖。
 
@@ -251,7 +251,7 @@ manifest.json 结构：
     "risk-analysis": ".qa-agent/current/risk-analysis.json",
     "spec-tasks": ".qa-agent/current/test-spec-tasks.json",
     "confirmed-cases": ".qa-agent/cases/xxx.json",
-    "run-loop": ".qa-agent/runs/latest-run.json",
+    "run-loop": ".qa-agent/current/runs/latest-run.json",
     "cases": ".qa-agent/cases/xxx.json",
     "code-review": ".qa-agent/current/code-review.json"
   },

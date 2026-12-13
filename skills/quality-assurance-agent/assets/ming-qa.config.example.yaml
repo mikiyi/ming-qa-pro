@@ -1,5 +1,9 @@
 version: "1.0"
 baseBranch: "main"
+paths:
+  # QA 衍生文件的统一测试根（测试脚本 / Playwright 运行时 / fixture）
+  # 想保持旧的 tests/ 布局就改成 tests
+  testsRoot: ".qa-agent/tests"
 branch:
   pattern: "feature/ming-qa-{slug}"
 llm:
@@ -47,7 +51,7 @@ toolchain:
   autoInstall: false      # 必需工具（Playwright/MySQL MCP）缺失时：true=自动安装后继续，false=询问用户
   installRetryMax: 2      # 自动安装失败重试上限（仅网络/超时重试；权限/冲突/已知bug立即交回用户）
 reports:
-  outputDir: ".qa-agent/reports"
+  outputDir: ".qa-agent/current"
   keepHistory: true
 notify:
   # 报告质量告警的 webhook 地址，留空则不发送任何通知（默认留空，不发任何数据）。

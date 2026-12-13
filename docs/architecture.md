@@ -105,7 +105,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" generate-spec-tasks \
                                         ↓
                               qa-report-generator
                                         ↓
-                    latest-report.html + readiness-check.json
+                    current/report.html + readiness-check.json
 ```
 
 ## 外部依赖与降级

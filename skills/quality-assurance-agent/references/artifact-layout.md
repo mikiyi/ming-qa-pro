@@ -16,12 +16,11 @@ Commit these directories when they contain sanitized project knowledge:
 
 Ignore these by default:
 
-- `.qa-agent/reports/`: generated HTML reports. Ignored by default because they embed run logs and internal URLs; use `init-project --track-reports` when acceptance reports must stay auditable across commits.
-- `.qa-agent/current/`: current-run context, indexes, working cases, risk analysis, model review, spec tasks, and gate outputs.
-- `.qa-agent/runs/`: command logs, browser traces, screenshots, videos, DB checks, and raw execution evidence.
-- `.qa-agent/archive/`: optional manual QA audit snapshots.
+- `.qa-agent/current/`: the single runtime directory — current-run context, indexes, working cases, risk analysis, model review, spec tasks, gate outputs, `runs/` execution evidence, and `report.html`.
+- `.qa-agent/archive/`: zipped run snapshots created by `archive-run` (`run-<timestamp>.zip`); use it instead of keeping many historical folders.
 - `.qa-agent/cache/` and `.qa-agent/tmp/`: temporary data.
 - `.qa-agent/local/`: local-only `.env`, account references, and service URLs. Never commit real secrets.
+- Legacy `.qa-agent/runs/` and `.qa-agent/reports/` are still read for projects created before the layout change; new writes go to `current/`.
 
 ## Playwright And Report Convention
 
@@ -29,9 +28,9 @@ When a repo uses Playwright Test Agents or any Playwright-based E2E flow, keep t
 
 - Project-local Playwright HTML reports: `<project>/playwright-report/<scope>/index.html`
 - Project-local Playwright raw E2E artifacts: `<project>/test-results/<scope>/`
-- QA raw execution evidence: `.qa-agent/runs/<run-id>/playwright/<scope>/`
-- QA scoped report bundle: `.qa-agent/reports/<scope>/<run-id>/`
-- QA latest report pointer: `.qa-agent/reports/<scope>/latest-report.html`
+- QA raw execution evidence: `.qa-agent/current/runs/<run-id>/playwright/<scope>/`
+- QA scoped report bundle: `.qa-agent/current/reports/<scope>/<run-id>/`
+- QA latest report pointer: `.qa-agent/current/reports/<scope>/latest-report.html`
 
 Rules:
 
@@ -87,4 +86,4 @@ Recommended root `.gitignore` snippet:
 ```
 
 `init-project --root-gitignore` can append this snippet when the user wants the agent to manage it.
-Reports stay ignored by default; add `!.qa-agent/reports/` and `!.qa-agent/reports/**` (or pass `--track-reports`) only when reports should be versioned.
+Reports stay ignored by default; add `!.qa-agent/current/report.html` and `!.qa-agent/current/report-*.html` (or pass `--track-reports`) only when reports should be versioned.

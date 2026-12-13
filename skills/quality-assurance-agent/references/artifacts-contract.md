@@ -52,8 +52,8 @@ context-profiler → risk-analyzer → testcase-designer → script-generator �
 |------|---------|-----------|
 | `completion-check.json` | `status=passed` | code-reviewer 校验 completion gate 通过 |
 | `latest-run.json` | `summary.totalCases > 0`、`cases[]`、`unmatchedLogs=[]` | 证据完整性门禁校验非空、无未匹配日志 |
-| `runs/run-*.meta.json` | sidecar 元数据：`runId/caseId/taskId/script/logFile/exitCode/executedAt/outcome` | `aggregate-runs` 优先读 sidecar 聚合 |
-| `latest-report.html` | 完整报告 | code-reviewer 引用聚合视图 |
+| `current/runs/run-*.meta.json` | sidecar 元数据：`runId/caseId/taskId/script/logFile/exitCode/executedAt/outcome` | `aggregate-runs` 优先读 sidecar 聚合（兼容旧 `runs/`） |
+| `current/report.html` | 完整报告 | code-reviewer 引用聚合视图 |
 
 ### 阶段 5→最终判定
 

@@ -35,19 +35,20 @@ The HTML report should be a self-contained artifact that can be opened without a
 
 ## 报告命名约定
 
-所有 QA 报告使用 **方案 A：前缀分层** 命名：
+所有 QA 报告默认输出 **单文件** `current/report.html`（覆盖本轮），历史轮次用 `archive-run` 归档：
 
 ```
-reports/
-├── latest-report.html                                   ← 始终指向最后一次运行（覆盖）
-├── order-acceptance-20260730-191801.html              ← 首次验收
-├── order-regression-20260731-123840.html              ← 回归
-├── order-incremental-20260730-195222.html             ← 增量
-├── battle-acceptance-20260801-140000.html
-└── ...
+.qa-agent/
+├── current/
+│   └── report.html                    ← 本轮报告（覆盖）
+└── archive/
+    ├── run-20260730-191801.zip        ← 首次验收（整轮产物）
+    └── run-20260731-123840.zip        ← 回归
 ```
 
-**格式**：`{module}-{runType}-{YYYYMMDD-HHMMSS}.html`
+需要自定义命名时仍可显式传 `--output`，但默认不再生成多份 `reports/*.html`。
+
+**归档格式**：`archive/run-{YYYYMMDD-HHMMSS}.zip`，内含该轮全部产物与证据。
 
 | 字段 | 取值 |
 |------|------|

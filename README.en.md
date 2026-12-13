@@ -62,11 +62,10 @@ Everything lands in `.qa-agent/` inside your project.
 | `.qa-agent/spec-tasks/` | Use-case → script mapping | ✅ |
 | `.qa-agent/config/` | Project QA configuration | ✅ |
 | `.qa-agent/knowledge/` | Project knowledge base | ✅ |
-| `.qa-agent/reports/` | HTML reports | ✅ |
-| `.qa-agent/current/` | This run's working artifacts | ❌ regenerated |
-| `.qa-agent/runs/` | Execution logs and evidence | ❌ |
+| `.qa-agent/current/` | This run's artifacts, `runs/` evidence and `report.html` | ❌ regenerated |
+| `.qa-agent/archive/` | Zipped run snapshots (`archive-run`) | ❌ |
 | `.qa-agent/local/` | Local credentials | ❌ |
-| `tests/api/<module>/` | Generated test scripts | ✅ |
+| `.qa-agent/tests/` | Generated test scripts and Playwright runtime | ✅ |
 
 ## Data and network
 

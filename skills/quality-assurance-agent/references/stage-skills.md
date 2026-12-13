@@ -19,7 +19,7 @@ Use one top-level `quality-assurance-agent` for user experience and seven focuse
 ## Handoff Rules
 
 - Every stage reads previous `.qa-agent` artifacts instead of re-inventing scope.
-- Long-lived knowledge is read from `.qa-agent/config`, `.qa-agent/cases`, `.qa-agent/profiles`, and `.qa-agent/risk-rules`; current-run evidence is written to `.qa-agent/current`, `.qa-agent/runs`, and `.qa-agent/reports`.
+- Long-lived knowledge is read from `.qa-agent/config`, `.qa-agent/cases`, `.qa-agent/profiles`, and `.qa-agent/risk-rules`; current-run evidence is written to `.qa-agent/current` (including `current/runs` and `current/report.html`). Legacy `.qa-agent/runs` and `.qa-agent/reports` are still read for older projects.
 - The only human gate is confirmation of `test-cases.html` / `test-cases.json`.
 - Confirmed cases must be promoted from `.qa-agent/current/test-cases.json` to `.qa-agent/cases/<module>.json`.
 - P0/P1 risks must map to business cases and spec-task `oracle` / `assertions`, or become open questions/blockers.

@@ -11,7 +11,7 @@
       "sourceCaseId": "TC-P0-001",
       "priority": "P0|P1|P2|P3",
       "layer": "unit|integration|api|e2e",
-      "targetFile": "tests/api/module/tc-p0-001.sh",
+      "targetFile": ".qa-agent/tests/api/module/tc-p0-001.sh",
       "testName": "可读的测试名称",
       "command": "可复制粘贴执行的命令",
       "assertions": ["断言1", "断言2"],

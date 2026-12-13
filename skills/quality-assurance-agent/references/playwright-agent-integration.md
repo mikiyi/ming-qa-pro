@@ -48,7 +48,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" install-playwright-runtime --repo . -
 | L2 运行时 | `playwright_runtime` | `@playwright/test` + `playwright.config` | 跑 spec 硬依赖 |
 | L3 浏览器 | `playwright_browsers` | `ms-playwright` 缓存的 chromium 等 | 驱动浏览器 |
 
-`playwright.config` 缺失时由 `install-playwright-runtime` 自动生成默认模板（`testDir: './tests/e2e'`、`baseURL: process.env.QA_WEB_BASE_URL || 'http://127.0.0.1:3000'`、`headless: true`）；如需自定义（多 project、retries、reporter 等）再手动修改。doctor 的 `playwright_config_baseurl` 会校验 config 的 baseURL 与 services 的 `QA_WEB_BASE_URL` 是否一致。
+`playwright.config` 缺失时由 `install-playwright-runtime` 自动生成默认模板（`testDir: './e2e'`、`baseURL: process.env.QA_WEB_BASE_URL || 'http://127.0.0.1:3000'`、`headless: true`）；config 落在 playwrightDir（默认 `.qa-agent/tests`，可用 `paths.playwrightDir` / `paths.testsRoot` 覆盖）。如需自定义（多 project、retries、reporter 等）再手动修改。doctor 的 `playwright_config_baseurl` 会校验 config 的 baseURL 与 services 的 `QA_WEB_BASE_URL` 是否一致。
 
 ## 已有资产识别
 
@@ -56,7 +56,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" install-playwright-runtime --repo . -
 
 - **Claude Code**：`.claude/agents/playwright-test-planner.md`、`playwright-test-generator.md`、`playwright-test-healer.md`
 - **Codex**：`.codex/agents/playwright_test_planner.toml`、`playwright_test_generator.toml`、`playwright_test_healer.toml`
-- **通用**：`specs/`（测试计划目录）、`playwright-report/`（报告目录）、`playwright.config.*`（配置文件）
+- **通用**：`specs/`（测试计划目录）、`playwright-report/`（报告目录）、`playwright.config.*`（配置文件），均位于 playwrightDir（默认 `.qa-agent/tests`）
 
 ## Agent 角色路由
 
@@ -106,7 +106,7 @@ QA Agent 始终是编排者——它决定哪些已确认的用例需要走 E2E�
 - 使用的配置文件
 - Base URL 和环境变量（不含密钥）
 - 项目本地报告路径：`playwright-report/<scope>/index.html`
-- QA 报告路径：`.qa-agent/reports/<scope>/<run-id>/`
+- QA 报告路径：`.qa-agent/current/reports/<scope>/<run-id>/`
 - 如有 trace/screenshot/video，记录路径
 - 失败的 test title、文件、行号、错误摘要
 
@@ -114,8 +114,8 @@ QA Agent 始终是编排者——它决定哪些已确认的用例需要走 E2E�
 
 遵循 QA Agent 产物约定：
 
-- 原始执行证据：`.qa-agent/runs/<run-id>/playwright/<scope>/`
-- 范围报告包：`.qa-agent/reports/<scope>/<run-id>/`
-- 最新指针：`.qa-agent/reports/<scope>/latest-report.html`
+- 原始执行证据：`.qa-agent/current/runs/<run-id>/playwright/<scope>/`
+- 范围报告包：`.qa-agent/current/reports/<scope>/<run-id>/`
+- 最新指针：`.qa-agent/current/reports/<scope>/latest-report.html`
 
 不同 scope 的报告不混在同一目录。

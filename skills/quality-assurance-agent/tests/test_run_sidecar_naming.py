@@ -26,7 +26,7 @@ def test_two_runs_within_the_same_second_write_two_sidecars(qa, tmp_path, monkey
     qa._record_run_sidecar(tmp_path, "TC-P0-001", "", "order.sh", 0, "ok", "")
     qa._record_run_sidecar(tmp_path, "TC-P0-001", "", "order.sh", 1, "boom", "")
 
-    runs_dir = tmp_path / ".qa-agent" / "runs"
+    runs_dir = tmp_path / ".qa-agent" / "current" / "runs"
     metas = sorted(runs_dir.glob("*.meta.json"))
     logs = sorted(runs_dir.glob("*.log"))
     assert len(metas) == 2, f"两次执行应各有一份 sidecar：{metas}"

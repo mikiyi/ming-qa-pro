@@ -15,6 +15,14 @@
 version: "1.0"
 baseBranch: "main"
 
+paths:
+  # QA 衍生文件的统一测试根：测试脚本、Playwright 运行时、fixture 都落在这里
+  # 默认 .qa-agent/tests（项目根只多 .qa-agent/ 一个目录）；想保留旧的 tests/ 布局就改成 tests
+  testsRoot: ".qa-agent/tests"
+  # 运行态默认收敛到 .qa-agent/current（含 runs/ 与报告），一般不需要改
+  # runsRoot: ".qa-agent/current/runs"
+  # reportsRoot: ".qa-agent/current"
+
 branch:
   pattern: "feature/ming-qa-{slug}"
 
@@ -69,12 +77,28 @@ toolchain:
   installRetryMax: 2                       # 自动安装失败重试上限（仅网络/超时）
 
 reports:
-  outputDir: ".qa-agent/reports"
+  outputDir: ".qa-agent/current"           # 报告与运行态同目录；需要历史留档用 archive-run
   keepHistory: true
 
 notify:
   webhook: ""                              # 留空 = 不发送任何通知
 ```
+
+## 关于 `paths.testsRoot`
+
+决定 QA 衍生文件落在哪里，默认 `.qa-agent/tests`，项目根只新增 `.qa-agent/` 一个目录：
+
+| 内容 | 位置 |
+|---|---|
+| API / E2E 测试脚本 | `<testsRoot>/api/...`、`<testsRoot>/e2e/...` |
+| Playwright 运行时（package.json / node_modules / config） | `<testsRoot>/`（可用 `paths.playwrightDir` 单独覆盖） |
+| E2E fixture | `<testsRoot>/e2e/lib/e2e-fixture.js` |
+| Playwright 脚手架（seed.spec.ts / specs/） | `<testsRoot>/` |
+
+优先级：`playwright.dir`（历史配置）> `paths.playwrightDir` > `paths.testsRoot` > 默认 `tests/`。
+**必须留在项目根的例外**：`.claude/`、`.codex/`、`.mcp.json`（agent 协议发现路径），以及 Maven 项目的 `src/test/java/`。
+
+老项目未配置该项时继续使用 `tests/`，行为不变。
 
 ## 关于 `llm.defaultBaseUrl`
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 def test_case_id_with_slash_stays_inside_runs_dir(qa, tmp_path):
     qa._record_run_sidecar(tmp_path, "a/b", "task-1", "case.sh", 0, "ok", "")
 
-    runs_dir = tmp_path / ".qa-agent" / "runs"
+    runs_dir = tmp_path / ".qa-agent" / "current" / "runs"
     logs = list(runs_dir.glob("run-*.log"))
     metas = list(runs_dir.glob("run-*.meta.json"))
     assert len(logs) == 1, f"日志没有落在 runs/ 下：{list(runs_dir.rglob('*'))}"
@@ -23,6 +23,6 @@ def test_case_id_payload_keeps_original_value(qa, tmp_path):
 
     qa._record_run_sidecar(tmp_path, "a/b", "task-1", "case.sh", 0, "ok", "")
 
-    meta = next((tmp_path / ".qa-agent" / "runs").glob("run-*.meta.json"))
+    meta = next((tmp_path / ".qa-agent" / "current" / "runs").glob("run-*.meta.json"))
     data = json.loads(meta.read_text(encoding="utf-8"))
     assert data["caseId"] == "A/B"

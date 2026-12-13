@@ -70,7 +70,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-script-implementation --spec-t
 
 - **api 层 task**：bash 脚本（curl + python3 解析 JSON 断言）或 JUnit 集成测试类，直接调后端 API
 - **integration 层 task**：需要查库验证的，脚本 + MySQL MCP `read_query` 结合
-- **e2e 层 task**：spec 文件路径为 `tests/e2e/<module>/<case-id>.spec.ts`（`@playwright/test` 格式），执行命令为 `npx playwright test <targetFile>`。spec 文件内容由 Playwright Test Agent（planner → generator）生成或手写。团队共享的 fixture 在 `tests/e2e/lib/e2e-fixture.js`（`init-project` 自动部署），提供 `loginAsQA()` 等可复用操作
+- **e2e 层 task**：spec 文件路径为 `<testsRoot>/e2e/<module>/<case-id>.spec.ts`（默认 `testsRoot` 为 `.qa-agent/tests`，见配置 `paths.testsRoot`；`@playwright/test` 格式），执行命令为 `npx playwright test <targetFile>`。spec 文件内容由 Playwright Test Agent（planner → generator）生成或手写。团队共享的 fixture 在 `<testsRoot>/e2e/lib/e2e-fixture.js`（`init-project` 自动部署），提供 `loginAsQA()` 等可复用操作
 - **复用已有测试**：精确映射 targetFile/testName/command/assertions/oracle/evidence 到 spec-task
 
 测试脚本的通用约定：
@@ -118,13 +118,13 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-script-implementation --spec-t
 
 | 项 | 约定 |
 |---|---|
-| `targetFile` | `tests/e2e/<module>/<case-id>.spec.ts`（小写 ID，如 `tc-p1-011.spec.ts`） |
+| `targetFile` | `<testsRoot>/e2e/<module>/<case-id>.spec.ts`（默认 `.qa-agent/tests`；小写 ID，如 `tc-p1-011.spec.ts`） |
 | `command` | `npx playwright test <targetFile>` |
-| 共享 fixture | `require('../lib/e2e-fixture')`（`init-project` 自动部署 `e2e-fixture.js`） |
+| 共享 fixture | `require('../lib/e2e-fixture')`（`init-project` 自动部署到 `<testsRoot>/e2e/lib/e2e-fixture.js`） |
 | 配置来源 | `config/env.shared`（团队共享）→ `local/.env`（个人密钥） |
 | 浏览器驱动 | `@playwright/test`（`test()`、`expect()`、`page` fixture） |
 
-E2E fixture（`tests/e2e/lib/e2e-fixture.js`）由 `init-project` 首次部署，提供 `loginAsQA()`、`getTestValue()` 等可复用操作。团队后续可一起维护此 fixture。
+E2E fixture（`<testsRoot>/e2e/lib/e2e-fixture.js`，默认 `.qa-agent/tests`）由 `init-project` 首次部署，提供 `loginAsQA()`、`getTestValue()` 等可复用操作。团队后续可一起维护此 fixture。
 
 ## 容错与降级
 

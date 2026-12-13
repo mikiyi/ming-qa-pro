@@ -19,6 +19,6 @@
 
 - 项目侧 HTML 报告：`playwright-report/<scope>/index.html`
 - 项目侧原始产物：`test-results/<scope>/`
-- QA 侧运行证据：`.qa-agent/runs/<run-id>/playwright/<scope>/`
-- QA 侧 scoped 报告：`.qa-agent/reports/<scope>/<run-id>/`
-- QA 侧最新报告：`.qa-agent/reports/<scope>/latest-report.html`
+- QA 侧运行证据：`.qa-agent/current/runs/<run-id>/playwright/<scope>/`
+- QA 侧 scoped 报告：`.qa-agent/current/reports/<scope>/<run-id>/`
+- QA 侧最新报告：`.qa-agent/current/reports/<scope>/latest-report.html`

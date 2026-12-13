@@ -79,7 +79,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-readiness \
 - 用 `--run` + `--completion-check` + `--readiness-check` 重新渲染最终报告
 - 最终跑 `check-mojibake --strict` 确保无编码损坏
 
-渲染时输出两份：`.qa-agent/reports/latest-report.html`（覆盖）+ `.qa-agent/reports/report-<YYYYMMDD-HHMMSS>.html`（历史）。
+渲染输出 `.qa-agent/current/report.html`（覆盖，与本轮产物同目录）；需要历史留档时跑 `archive-run` 归档为 `archive/run-<时间>.zip`。
 
 证据不完整时，报告顶部显示「证据不完整」横幅，且阻断因素按严重度分层展示。
 
@@ -87,7 +87,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-readiness \
 
 ```bash
 python "$QA_AGENT_DIR/scripts/qa_agent.py" qa-self-check \
-  --report .qa-agent/reports/latest-report.html \
+  --report .qa-agent/current/report.html \
   --current .qa-agent/current \
   --output .qa-agent/current/self-check.json
 ```
@@ -135,4 +135,4 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" qa-self-check \
 - **不修改 completion-check / code-review-check 的结论**。它们是确定性产物，你只汇总。
 - **不在 readiness-check 失败时说 Ready**。gate 失败就是未完成。
 - **不凭空编造报告数据**。报告里每个数字都要能追溯到门禁产物，缺失写 N/A。
-- **报告统一落到 `.qa-agent/reports/`**，不在 `.qa-agent/` 根目录直接写文件。
+- **报告统一落到 `.qa-agent/current/`**，不在 `.qa-agent/` 根目录直接写文件。

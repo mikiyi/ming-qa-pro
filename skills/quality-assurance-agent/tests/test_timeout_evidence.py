@@ -45,7 +45,7 @@ def test_run_with_env_timeout_records_exit_124(tmp_path):
     assert "进程已被终止" in proc.stderr, proc.stderr
     assert "started" in proc.stdout, "超时前已产出的输出必须保留"
 
-    runs_dir = tmp_path / ".qa-agent" / "runs"
+    runs_dir = tmp_path / ".qa-agent" / "current" / "runs"
     metas = sorted(runs_dir.glob("*.meta.json"))
     logs = sorted(runs_dir.glob("*.log"))
     assert len(metas) == 1, f"应写出 1 个 sidecar，实际 {metas}"

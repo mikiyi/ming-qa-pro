@@ -46,7 +46,7 @@ def _write_sidecar(runs, *, case_id, case_ids, epoch=100, exit_code=0):
 
 
 def _runs_dir(tmp_path):
-    runs = tmp_path / ".qa-agent" / "runs"
+    runs = tmp_path / ".qa-agent" / "current" / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     return runs
 
@@ -72,7 +72,7 @@ def test_sidecar_records_every_covered_case_id(qa, tmp_path):
         case_ids=["TC-P0-001", "TC-P0-002"],
     )
 
-    sidecar = next((tmp_path / ".qa-agent" / "runs").glob("*.meta.json"))
+    sidecar = next((tmp_path / ".qa-agent" / "current" / "runs").glob("*.meta.json"))
     data = json.loads(sidecar.read_text(encoding="utf-8"))
 
     assert data["caseIds"] == ["SUITE-API", "TC-P0-001", "TC-P0-002"]

@@ -172,7 +172,7 @@ json，原始 manifest 只列路径——判断「上一轮走到哪、缺什么
 
 29. 调用 `qa-report-generator`，汇总 completion、code-review、readiness 三个门禁产物。
 30. 运行 `assert-readiness`，产出 `readiness-check.json`。
-31. 渲染报告时同时输出两份：`.qa-agent/reports/latest-report.html`（覆盖）和 `.qa-agent/reports/report-<YYYYMMDD-HHMMSS>.html`（保留历史）。
+31. 渲染报告输出 `.qa-agent/current/report.html`（覆盖本轮）；需要保留历史时跑 `archive-run` 归档成 `archive/run-<YYYYMMDD-HHMMSS>.zip`。
 32. 最终判定用中文就绪语言输出：就绪/有条件就绪/未就绪/未完成。
 
 ### 增量模式（已有模块，新增场景）
@@ -193,7 +193,7 @@ json，原始 manifest 只列路径——判断「上一轮走到哪、缺什么
 
 当用户明确要求"回归"或"重跑"已有模块时使用。回归不重新收集上下文、不重新分析风险、不重新设计用例、不重新生成脚本、不等待用户确认。
 
-**回归做了什么**：加载已有 cases + spec-tasks → 重新执行所有 task → 出新报告（latest-report.html 覆盖，时间戳副本保留）。
+**回归做了什么**：加载已有 cases + spec-tasks → 重新执行所有 task → 覆盖 `current/report.html`（需要保留历史轮次时用 `archive-run`）。
 **回归不做什么**：不修改用例、不归档上一轮 current/（同一 scope 原地覆盖）、不重新生成脚本。
 **如果发现用例变更**（`cases/<module>.json` 比 `test-spec-tasks.json` 新）：只对新增/变更的用例走 `generate-spec-tasks` 补充，已有 task 保留不动。
 
@@ -207,7 +207,7 @@ json，原始 manifest 只列路径——判断「上一轮走到哪、缺什么
 40. 运行 `doctor --strict --check-services` 检查环境。若前端/后端服务不可达，**自动启动**（`npm run dev` / `mvn spring-boot:run`）后再继续。若 `node_modules` 缺失，先 `npm install`。
 41. 检查 `.qa-agent/current/test-spec-tasks.json` 是否已有实现——有则直接加载。
 42. **缺失时的恢复顺序**：① 先查 `.qa-agent/spec-tasks/<module>.json`（tracked 蓝图，纯净版无执行状态）→ 复制到 `current/test-spec-tasks.json`；② 若蓝图也不存在，则用 `generate-spec-tasks` 从 `cases/<module>.json` 重新生成。
-43. **新鲜 clone 特别处理**：`current/` 是 gitignored 的运行时目录，`git clone` 后不存在。回归前需先跑 `init-project` 创建目录结构，然后按步骤 42 从 `spec-tasks/` 蓝图恢复。测试脚本统一在 `tests/api/<module>/` 下（tracked），不会丢失。
+43. **新鲜 clone 特别处理**：`current/` 是 gitignored 的运行时目录，`git clone` 后不存在。回归前需先跑 `init-project` 创建目录结构，然后按步骤 42 从 `spec-tasks/` 蓝图恢复。测试脚本统一在 `<testsRoot>/api/<module>/` 下（默认 `.qa-agent/tests`，已加入 git 跟踪白名单），不会丢失。
 44. 不询问用户，直接调用 `qa-test-runner` 执行所有 task、记录证据、跑 completion 门禁。
 45. 调用 `qa-code-reviewer` 做审查，然后调用 `qa-report-generator` 出报告。如果上次审查后无代码变更，提示复用已有 review；如有变更，只审查 diff。
 
@@ -238,9 +238,9 @@ json，原始 manifest 只列路径——判断「上一轮走到哪、缺什么
 ### 产物目录约定
 
 - **长期保留（提交版本库）**：`.qa-agent/config/`、`.qa-agent/cases/`、`.qa-agent/profiles/`、`.qa-agent/risk-rules/`、`.qa-agent/fixtures/`（脱敏后）。
-- **当前运行产物**：`.qa-agent/current/`（context、risk-analysis、test-cases、spec-tasks、completion-check、code-review、readiness-check）。
-- **执行证据**：`.qa-agent/runs/`。
-- **报告**：`.qa-agent/reports/`（默认忽略；报告含执行日志与内网地址，需要跨提交留痕时用 `init-project --track-reports` 显式纳入跟踪）。
+- **当前运行产物**：`.qa-agent/current/`（context、risk-analysis、test-cases、spec-tasks、completion-check、code-review、readiness-check、report.html）。
+- **执行证据**：`.qa-agent/current/runs/`。
+- **报告**：`.qa-agent/current/report.html`（默认忽略；需要跨提交留痕时用 `init-project --track-reports`，需要保留历史轮次时用 `archive-run`）。
 - **运行临时文件**：`.qa-agent/archive/`、`.qa-agent/cache/`、`.qa-agent/tmp/`。
 - 不在 `.qa-agent/` 根目录下直接写新文件。
 

@@ -37,7 +37,7 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" assert-code-review --code-review .qa-
 - `.qa-agent/current/test-cases.json`——知道测了什么、没测什么
 - `.qa-agent/current/test-spec-tasks.json`——知道执行证据
 - `.qa-agent/current/completion-check.json`——知道覆盖率状态
-- `.qa-agent/reports/latest-report.html`——运行证据的聚合视图
+- `.qa-agent/current/report.html`——运行证据的聚合视图
 - **最重要的：目标代码文件本身**——用 Read 工具完整阅读 scope 内的 Controller、Service、Mapper、前端页面
 
 以上路径可通过 `python "$QA_AGENT_DIR/scripts/qa_agent.py" manifest --repo .` 快速确认。

@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -1221,32 +1222,108 @@ def _detect_js_test_framework(proj: Path) -> str:
     return "node:test"
 
 
-def get_playwright_dir(repo: Path) -> Path:
-    """读取 qa-agent.config.yaml 的 playwright.dir（默认 tests/），返回 Playwright 运行时的绝对路径。
+def get_paths_config(repo: Path) -> dict[str, str]:
+    """读取配置里的 paths 段（未配置时返回空字典）。
 
+    支持 testsRoot（测试脚本根）与 playwrightDir（Playwright 运行时目录），
+    用于把 QA 衍生文件收敛到指定目录（如 .qa-agent/tests），同时保持旧项目默认行为。
+    配置损坏时不在这里中断——沿用 get_playwright_dir 的既有宽容策略。
+    """
+    config_path = repo / ".qa-agent" / "config" / "qa-agent.config.yaml"
+    if not config_path.exists():
+        return {}
+    try:
+        config = load_config(config_path)
+    except QaAgentError:
+        return {}
+    paths = config.get("paths")
+    if not isinstance(paths, dict):
+        return {}
+    return {str(key): str(value) for key, value in paths.items() if value not in (None, "")}
+
+
+def get_tests_root(repo: Path) -> Path:
+    """测试脚本根目录（相对 repo），默认 tests/；可用 paths.testsRoot 覆盖。"""
+    return (repo / get_paths_config(repo).get("testsRoot", "tests")).resolve()
+
+
+def get_tests_root_rel(repo: Path) -> str:
+    """测试脚本根相对 repo 的 posix 路径，供 spec-task 的 targetFile 拼接。"""
+    root = get_tests_root(repo)
+    try:
+        return root.relative_to(repo.resolve()).as_posix()
+    except ValueError:
+        # 配置成 repo 之外的绝对路径时保持原样，不强行改写
+        return root.as_posix()
+
+
+def get_runs_dir(repo: Path) -> Path:
+    """执行日志与 sidecar 目录：默认 current/runs（S2 运行态单目录）。
+
+    可用 paths.runsRoot 覆盖；写入一律走这里，读取走 resolve_runs_dir（兼容旧布局）。
+    """
+    configured = get_paths_config(repo).get("runsRoot")
+    if configured:
+        return (repo / configured).resolve()
+    return (repo / ".qa-agent" / "current" / "runs").resolve()
+
+
+def get_reports_dir(repo: Path) -> Path:
+    """报告目录：默认 current（报告与本轮产物同目录），可用 paths.reportsRoot 覆盖。"""
+    configured = get_paths_config(repo).get("reportsRoot")
+    if configured:
+        return (repo / configured).resolve()
+    return (repo / ".qa-agent" / "current").resolve()
+
+
+def resolve_runs_dir(repo: Path) -> Path:
+    """读取执行日志：优先新布局 current/runs，空则回退旧的 .qa-agent/runs。"""
+    current = get_runs_dir(repo)
+    if current.is_dir() and any(current.glob("*.log")):
+        return current
+    legacy = repo / ".qa-agent" / "runs"
+    if legacy.is_dir() and any(legacy.glob("*.log")):
+        return legacy
+    return current
+
+
+def get_playwright_dir(repo: Path) -> Path:
+    """读取 Playwright 运行时目录。
+
+    优先级：playwright.dir（历史配置）> paths.playwrightDir > paths.testsRoot > 默认 tests/。
     Playwright 运行时（package.json / node_modules / playwright.config.js）统一落在此目录，
     避免根目录 lockfile 干扰前端 Next.js 的 workspace root 推断（导致动态路由 404）。
     """
     dir_str = "tests/"
     config_path = repo / ".qa-agent" / "config" / "qa-agent.config.yaml"
     if config_path.exists():
+        paths = get_paths_config(repo)
         try:
-            cfg = load_config(config_path)
-            pw = cfg.get("playwright") or {}
-            if isinstance(pw, dict) and pw.get("dir"):
-                dir_str = str(pw["dir"])
-        except Exception:
-            pass
+            config = load_config(config_path)
+        except QaAgentError:
+            config = {}
+        playwright = config.get("playwright") or {}
+        if isinstance(playwright, dict) and playwright.get("dir"):
+            dir_str = str(playwright["dir"])
+        elif paths.get("playwrightDir"):
+            dir_str = paths["playwrightDir"]
+        elif paths.get("testsRoot"):
+            dir_str = paths["testsRoot"]
     return (repo / dir_str).resolve()
 
 
 def _find_playwright_config(proj: Path) -> str:
-    """查找 playwright.config 文件名（优先 proj 根目录，再递归子目录），未找到返回空串。"""
-    for name in ("playwright.config.ts", "playwright.config.js", "playwright.config.mjs"):
+    """查找 playwright.config 文件名（优先 proj 根目录，再 Playwright 目录，再递归子目录）。"""
+    names = ("playwright.config.ts", "playwright.config.js", "playwright.config.mjs")
+    for name in names:
         if (proj / name).exists():
             return name
-    # Playwright 运行时可能位于 playwrightDir（如 tests/），递归查找兜底
-    for path in find_files(proj, {"playwright.config.ts", "playwright.config.js", "playwright.config.mjs"}):
+    # Playwright 运行时可能位于配置的测试根（如 .qa-agent/tests），需显式检查
+    playwright_dir = get_playwright_dir(proj)
+    for name in names:
+        if (playwright_dir / name).exists():
+            return name
+    for path in find_files(proj, set(names)):
         return path.name
     return ""
 
@@ -1332,6 +1409,10 @@ def render_config_yaml(base_branch: str, commands: dict[str, list[str]]) -> str:
         'version: "1.0"',
         f"baseBranch: {yaml_quote(base_branch)}",
         'pythonEncoding: "utf-8"',
+        "paths:",
+        "  # QA 衍生文件的统一测试根（测试脚本 / Playwright 运行时 / fixture）",
+        "  # 想保持旧的 tests/ 布局就改成 tests",
+        '  testsRoot: ".qa-agent/tests"',
         "branch:",
         '  pattern: "feature/ming-qa-{slug}"',
         "llm:",
@@ -1376,7 +1457,7 @@ def render_config_yaml(base_branch: str, commands: dict[str, list[str]]) -> str:
             '      - "integration"',
             '      - "e2e"',
             "reports:",
-            '  outputDir: ".qa-agent/reports"',
+            '  outputDir: ".qa-agent/current"',
             "  keepHistory: true",
             "notify:",
             "  # 报告质量告警的 webhook 地址，留空则不发送任何通知（默认留空，不发数据）。",
@@ -1386,6 +1467,28 @@ def render_config_yaml(base_branch: str, commands: dict[str, list[str]]) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def _iter_playwright_scan_files(repo: Path) -> list[Path]:
+    """项目文件 + Playwright 运行时目录中的文件。
+
+    iter_project_files 默认跳过 .qa-agent；把测试根收敛到 .qa-agent/tests 后，
+    playwright.config 与 Test Agents 定义也要能被检测到。
+    """
+    files = iter_project_files(repo)
+    playwright_dir = get_playwright_dir(repo)
+    if not playwright_dir.is_dir() or playwright_dir == repo.resolve():
+        return files
+    seen = {path.resolve() for path in files}
+    skip = {"node_modules", ".git", "dist", "build", "test-results"}
+    for path in playwright_dir.rglob("*"):
+        if not path.is_file() or any(part in skip for part in path.parts):
+            continue
+        resolved = path.resolve()
+        if resolved not in seen:
+            files.append(path)
+            seen.add(resolved)
+    return files
 
 
 def detect_playwright_assets(repo: Path) -> dict[str, Any]:
@@ -1398,7 +1501,8 @@ def detect_playwright_assets(repo: Path) -> dict[str, Any]:
         "playwright_test_generator.toml",
         "playwright_test_healer.toml",
     }
-    for path in sorted(iter_project_files(repo)):
+    scan_files = _iter_playwright_scan_files(repo)
+    for path in sorted(scan_files):
         rel_path = path.relative_to(repo)
         if path.name not in agent_names:
             continue
@@ -1410,7 +1514,7 @@ def detect_playwright_assets(repo: Path) -> dict[str, Any]:
             }
         )
     config_files = []
-    for path in sorted(iter_project_files(repo)):
+    for path in sorted(scan_files):
         rel_path = path.relative_to(repo)
         if not path.name.startswith("playwright") or ".config." not in path.name:
             continue
@@ -1441,7 +1545,11 @@ def detect_playwright_assets(repo: Path) -> dict[str, Any]:
                     {"path": rel, "size": path.stat().st_size, "title": first_markdown_title(path)}
                 )
     reports = []
-    for report_dir in sorted(iter_project_dirs(repo, "playwright-report")):
+    report_dirs = sorted(iter_project_dirs(repo, "playwright-report"))
+    extra_report_dir = get_playwright_dir(repo) / "playwright-report"
+    if extra_report_dir.is_dir() and extra_report_dir not in report_dirs:
+        report_dirs.append(extra_report_dir)
+    for report_dir in report_dirs:
         report = report_dir / "index.html"
         if not report.exists():
             continue
@@ -1528,6 +1636,21 @@ def _detect_playwright_browsers_via_cli(repo: Path, timeout: int = 30) -> list[s
     return sorted(set(browsers))
 
 
+def _find_package_manifests(repo: Path) -> list[Path]:
+    """项目内 package.json + Playwright 运行时目录下的 package.json。
+
+    后者可能位于 .qa-agent/tests（默认被 find_files 忽略），必须显式补上，
+    否则收敛目录后 @playwright/test 会被误判为「未声明」。
+    """
+    manifests = find_files(repo, {"package.json"})
+    playwright_dir = get_playwright_dir(repo)
+    if playwright_dir.is_dir() and playwright_dir != repo.resolve():
+        candidate = playwright_dir / "package.json"
+        if candidate.is_file() and candidate not in manifests:
+            manifests.append(candidate)
+    return manifests
+
+
 def _detect_playwright_runtime(repo: Path) -> dict[str, Any]:
     """检测 Playwright 运行时（L2 @playwright/test + L3 浏览器），与 agents 定义（L1）分离。
 
@@ -1537,7 +1660,8 @@ def _detect_playwright_runtime(repo: Path) -> dict[str, Any]:
     # L2：@playwright/test 是否在 package.json 声明
     declared = False
     declared_paths: list[str] = []
-    for manifest in find_files(repo, {"package.json"}):
+    manifests = _find_package_manifests(repo)
+    for manifest in manifests:
         try:
             pkg = json.loads(read_text(manifest, 20000))
         except (json.JSONDecodeError, OSError):
@@ -1549,7 +1673,7 @@ def _detect_playwright_runtime(repo: Path) -> dict[str, Any]:
 
     # L2：@playwright/test 是否已安装到 node_modules（node_modules 被 iter_* 忽略，需精确探测）
     candidate_dirs = [repo / "node_modules" / "@playwright" / "test"]
-    for manifest in find_files(repo, {"package.json"}):
+    for manifest in manifests:
         candidate_dirs.append(manifest.parent / "node_modules" / "@playwright" / "test")
     installed_at = sorted(
         {str(d.relative_to(repo)).replace("\\", "/") for d in candidate_dirs if d.is_dir()}
@@ -1686,6 +1810,8 @@ def install_playwright_agents_in_repo(
             mcp_servers_backup = {}
 
     print(f"正在安装 Playwright Test Agents ({loop})...（可能需几十秒，请稍候）")
+    had_seed = (repo / "seed.spec.ts").exists()
+    had_specs = (repo / "specs").exists()
     result = run_cmd(command, repo, timeout=timeout)
 
     # init-agents 会写 .mcp.json，把备份的 mcpServers merge 回来（保留原有 server，只新增/更新 playwright 的）
@@ -1700,6 +1826,11 @@ def install_playwright_agents_in_repo(
         except Exception:
             pass
 
+    # seed.spec.ts / specs/ 是 Playwright 脚手架，收敛到 Playwright 目录；
+    # .claude/ .codex/ .mcp.json 属于 agent 协议发现路径，必须留在项目根。
+    if result["exitCode"] == 0:
+        _relocate_playwright_scaffolding(repo, had_seed=had_seed, had_specs=had_specs)
+
     after = detect_playwright_assets(repo)
     return {
         "status": "passed" if result["exitCode"] == 0 else "failed",
@@ -1708,6 +1839,39 @@ def install_playwright_agents_in_repo(
         "command": " ".join(command),
         "result": result,
     }
+
+
+def _relocate_playwright_scaffolding(repo: Path, *, had_seed: bool, had_specs: bool) -> dict[str, str]:
+    """把 init-agents 写在项目根的 seed.spec.ts / specs/ 收敛到 Playwright 目录。
+
+    仅移动本次调用新产生的文件（调用前不存在的），避免动到用户原有的 specs/。
+    .claude/ .codex/ .mcp.json 属于 agent 协议发现路径，必须留在项目根。
+    """
+    moved: dict[str, str] = {}
+    playwright_dir = get_playwright_dir(repo)
+    seed = repo / "seed.spec.ts"
+    if not had_seed and seed.is_file():
+        target = playwright_dir / "seed.spec.ts"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            seed.unlink()
+        else:
+            shutil.move(str(seed), str(target))
+        moved["seed"] = str(target)
+    specs = repo / "specs"
+    if not had_specs and specs.is_dir():
+        target = playwright_dir / "specs"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.mkdir(parents=True, exist_ok=True)
+        for path in sorted(specs.rglob("*")):
+            if path.is_file():
+                destination = target / path.relative_to(specs)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if not destination.exists():
+                    shutil.move(str(path), str(destination))
+        shutil.rmtree(specs, ignore_errors=True)
+        moved["specs"] = str(target)
+    return moved
 
 
 def install_playwright_agents(args: argparse.Namespace) -> None:
@@ -3258,16 +3422,21 @@ def target_project_for_task(case: dict[str, Any], layer: str, repo: Path | None 
     return _project_display_name(project, repo)
 
 
-def target_file_for_task(case: dict[str, Any], layer: str, target_project: str, task_index: int, project_kind: str = "maven") -> str:
+def target_file_for_task(case: dict[str, Any], layer: str, target_project: str, task_index: int,
+                         project_kind: str = "maven", tests_root: str | None = None) -> str:
     # generic 项目不硬造测试文件路径，交由上游（AI）按项目实际约定填写
     if project_kind == "generic":
         return ""
     slug = spec_slug(str(case.get("module") or case.get("title") or case.get("id")))
+    case_id = str(case.get("id", "")).lower()
     is_maven = project_kind == "maven"
     if layer == "unit":
         if is_maven:
             class_slug = "".join(part.capitalize() for part in slug.split("-")) or "BusinessFlow"
             return f"{target_project}/src/test/java/qa/{class_slug}Test.java"
+        if tests_root:
+            # 配置了统一测试根时，单测也跟随收敛（不再嵌到各子项目下）
+            return f"{tests_root}/unit/{slug}.test.mjs"
         return f"{target_project}/tests/{slug}.test.mjs"
     if layer == "integration":
         if is_maven:
@@ -3276,10 +3445,10 @@ def target_file_for_task(case: dict[str, Any], layer: str, target_project: str, 
     if layer == "api":
         if is_maven:
             return f"{target_project}/src/test/java/qa/{''.join(part.capitalize() for part in slug.split('-'))}ApiTest.java"
-        return f"tests/api/{slug}/{str(case.get('id', '')).lower()}.sh"
+        return f"{tests_root or 'tests'}/api/{slug}/{case_id}.sh"
     if layer == "e2e":
         module = str(case.get("module", slug))
-        return f"tests/e2e/{module}/{str(case.get('id', '')).lower()}.spec.ts"
+        return f"{tests_root or 'tests'}/e2e/{module}/{case_id}.spec.ts"
     return f"specs/{layer}/{slug}-{task_index}.json"
 
 
@@ -3426,7 +3595,9 @@ def build_spec_task(case: dict[str, Any], layer: str, focus: dict[str, str], ind
     project = _resolve_task_project(case, layer, repo)
     target_project = _project_display_name(project, repo)
     project_kind = getattr(project, "kind", "maven")
-    target_file = target_file_for_task(case, layer, target_project, index, project_kind)
+    # 配置了 paths.testsRoot 时统一收敛测试脚本位置；未配置保持旧路径
+    tests_root = get_tests_root_rel(repo) if get_paths_config(repo).get("testsRoot") else None
+    target_file = target_file_for_task(case, layer, target_project, index, project_kind, tests_root)
     command = command_for_spec_task(layer, target_project, target_file, project_kind)
     title = f"{case.get('title', case_id)} - {focus['title']}"
     task: dict[str, Any] = {
@@ -5747,9 +5918,9 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
 
 
 QA_LAYOUT_TRACKED_DIRS = ["config", "cases", "profiles", "risk-rules", "fixtures", "knowledge"]
-# reports/ 默认按运行时产物处理。报告里有执行日志、账号、内网地址等运行痕迹，
-# 默认提交进用户仓库既污染 diff 也可能泄漏；确需留档时用 init-project --track-reports。
-QA_LAYOUT_RUNTIME_DIRS = ["current", "runs", "tmp", "local", "reports"]
+# 运行态统一收敛到 current/（含 runs/ 与报告）；archive/ 存放归档 zip。
+# 报告里有执行日志、账号、内网地址等运行痕迹，默认不入库；确需留档时用 --track-reports。
+QA_LAYOUT_RUNTIME_DIRS = ["current", "tmp", "local", "archive"]
 
 
 def init_layout(args: argparse.Namespace) -> None:
@@ -5763,13 +5934,19 @@ def init_layout(args: argparse.Namespace) -> None:
             keep = directory / ".gitkeep"
             if not keep.exists():
                 keep.write_text("", encoding="utf-8")
+    # 执行日志与 sidecar 落在 current/runs（S2 单目录）
+    (qa_root / "current" / "runs").mkdir(parents=True, exist_ok=True)
     gitignore = qa_root / ".gitignore"
-    runtime_entries = ["/current/", "/runs/", "/tmp/", "/local/"]
-    if not track_reports:
-        runtime_entries.append("/reports/")
+    # /runs/、/reports/ 为旧布局，继续忽略以兼容未迁移项目
+    runtime_entries = ["/tmp/", "/local/", "/archive/", "/runs/", "/reports/"]
+    if track_reports:
+        runtime_entries.append("/current/*")
+    else:
+        runtime_entries.append("/current/")
+    # 旧的 reports/ 只在需要跟踪报告时保留兼容白名单
     tracked_entries = ["!/config/", "!/cases/", "!/profiles/", "!/risk-rules/", "!/fixtures/", "!/knowledge/"]
     if track_reports:
-        tracked_entries.append("!/reports/")
+        tracked_entries.extend(["!/current/report.html", "!/current/report-*.html", "!/reports/"])
     gitignore_lines = [
         "# QA Agent runtime artifacts",
         *runtime_entries,
@@ -5807,7 +5984,18 @@ def init_layout(args: argparse.Namespace) -> None:
         "!.qa-agent/fixtures/**/*.example.*",
     ]
     if track_reports:
-        snippet.extend(["!.qa-agent/reports/", "!.qa-agent/reports/**"])
+        snippet.extend(["!.qa-agent/current/report.html", "!.qa-agent/current/report-*.html", "!.qa-agent/reports/"])
+    # 测试根收敛到 .qa-agent/ 下时，测试脚本需要入库，但运行时产物仍要忽略
+    tests_root = get_paths_config(repo).get("testsRoot", "").strip()
+    if tests_root.startswith(".qa-agent/"):
+        rel = tests_root.rstrip("/")
+        snippet.extend([
+            f"!{rel}/",
+            f"!{rel}/**",
+            f"{rel}/node_modules/",
+            f"{rel}/playwright-report/",
+            f"{rel}/test-results/",
+        ])
     if getattr(args, "root_gitignore", False):
         existing = root_gitignore.read_text(encoding="utf-8", errors="replace") if root_gitignore.exists() else ""
         if ".qa-agent/*" not in existing:
@@ -5835,15 +6023,21 @@ def seed_playwright_templates(repo: Path, *, force: bool = False) -> dict[str, s
         if target.exists() and not force:
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        text = source.read_text(encoding="utf-8")
+        tests_root = get_tests_root_rel(repo)
+        if tests_root != "tests":
+            # 模板里写死的 tests/seed.spec.ts 与 specs/plan.md 跟随 paths.testsRoot 收敛
+            text = text.replace("tests/seed.spec.ts", f"{tests_root}/seed.spec.ts")
+            text = text.replace("specs/plan.md", f"{tests_root}/specs/plan.md")
+        target.write_text(text, encoding="utf-8")
         written[rel_path] = str(target)
     return written
 
 
 def seed_e2e_lib(repo: Path, *, force: bool = False) -> str:
-    """将 E2E fixture 模板部署到项目的 tests/e2e/lib/e2e-fixture.js。仅首次写入。"""
+    """将 E2E fixture 模板部署到测试根下的 e2e/lib/e2e-fixture.js（默认 tests/）。仅首次写入。"""
     source = ASSETS / "e2e-lib-template.js"
-    target = repo / "tests" / "e2e" / "lib" / "e2e-fixture.js"
+    target = get_tests_root(repo) / "e2e" / "lib" / "e2e-fixture.js"
     if target.exists() and not force:
         return str(target)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -6331,6 +6525,16 @@ def init_project(args: argparse.Namespace) -> None:
     if not repo.exists():
         raise QaAgentError(f"Repo not found: {repo}")
     force = bool(getattr(args, "force", False))
+    # 先写配置：init_layout 需要读取 paths.testsRoot 来决定 .gitignore 白名单
+    config_path = repo / ".qa-agent" / "config" / "qa-agent.config.yaml"
+    init_config(
+        argparse.Namespace(
+            output=str(config_path),
+            repo=str(repo),
+            agent=normalize_agent_name(getattr(args, "agent", AGENT_CLAUDE)),
+            force=force,
+        )
+    )
     init_layout(
         argparse.Namespace(
             repo=str(repo),
@@ -6339,15 +6543,6 @@ def init_project(args: argparse.Namespace) -> None:
             root_gitignore=getattr(args, "root_gitignore", False),
             track_reports=getattr(args, "track_reports", False),
             json=None,
-        )
-    )
-    config_path = repo / ".qa-agent" / "config" / "qa-agent.config.yaml"
-    init_config(
-        argparse.Namespace(
-            output=str(config_path),
-            repo=str(repo),
-            agent=normalize_agent_name(getattr(args, "agent", AGENT_CLAUDE)),
-            force=force,
         )
     )
     profile = detect_project_test_profile(repo)
@@ -6533,8 +6728,9 @@ def run_commands(args: argparse.Namespace) -> None:
             break
     run["finishedAt"] = utc_now()
     run["status"] = "passed" if all(cmd["exitCode"] == 0 for cmd in run["commands"]) else "failed"
-    write_json(Path(args.output).resolve(), run)
-    print(f"已写入运行结果：{Path(args.output).resolve()}（{run['status']}）")
+    output = Path(args.output).resolve() if args.output else get_runs_dir(repo) / "run.json"
+    write_json(output, run)
+    print(f"已写入运行结果：{output}（{run['status']}）")
     if run["status"] != "passed":
         raise SystemExit(1)
 
@@ -6638,7 +6834,7 @@ def run_loop(args: argparse.Namespace) -> None:
     # maxRepairLoops 与 max_loops_exhausted 实际不可达，已删掉假循环。
     harness["finishedAt"] = utc_now()
     harness["status"] = final_status
-    output_path = Path(args.output).resolve()
+    output_path = Path(args.output).resolve() if args.output else get_runs_dir(repo) / "latest-run.json"
     write_json(output_path, harness)
     if final_status == "skipped":
         print("未执行任何门禁命令：配置里没有可运行的 commands，本次运行不算通过。")
@@ -6856,8 +7052,8 @@ def _safe_file_fragment(value: str) -> str:
 def _record_run_sidecar(repo: Path, case_id: str, task_id: str, script_name: str,
                         return_code: int, stdout: str, stderr: str,
                         case_ids: list[str] | None = None) -> None:
-    """写 runs/run-*.log + run-*.meta.json（聚合唯一事实源）。"""
-    runs_dir = repo / ".qa-agent" / "runs"
+    """写 current/runs/run-*.log + run-*.meta.json（聚合唯一事实源）。"""
+    runs_dir = get_runs_dir(repo)
     runs_dir.mkdir(parents=True, exist_ok=True)
     slug = spec_slug(case_id) or "default"
     file_case = _safe_file_fragment(case_id)
@@ -8944,7 +9140,10 @@ def render_real_local_e2e_report(args: argparse.Namespace) -> None:
     </style>
     """
     html_doc = template.replace("</head>", styles + "\n</head>").replace("{{TITLE}}", html.escape(title)).replace("{{BODY}}", body)
-    output = Path(args.output).resolve()
+    repo_root = Path(getattr(args, "repo", ".")).resolve()
+    output = Path(args.output).resolve() if getattr(args, "output", None) else (
+        get_reports_dir(repo_root) / "latest-real-local-e2e-report.html"
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(html_doc, encoding="utf-8")
     enforce_no_mojibake(output, allow_mojibake=getattr(args, "allow_mojibake", False))
@@ -10152,9 +10351,9 @@ def _verdict_badge(verdict: str) -> str:
 
 # === 项目增强函数 (from project) ===
 def aggregate_runs(args: argparse.Namespace) -> None:
-    """Aggregate .qa-agent/runs/*.log into structured latest-run.json."""
+    """Aggregate current/runs/*.log（兼容旧 .qa-agent/runs）into structured latest-run.json."""
     repo = Path(args.repo).resolve()
-    runs_dir = repo / ".qa-agent" / "runs"
+    runs_dir = resolve_runs_dir(repo)
     output = Path(args.output).resolve() if args.output else repo / ".qa-agent" / "current" / "latest-run.json"
 
     if not runs_dir.is_dir():
@@ -10302,6 +10501,45 @@ def _resolve_qa_root(output: Path, repo_arg: str | None = None) -> Path:
     return output.parent.parent
 
 
+def archive_run(args: argparse.Namespace) -> None:
+    """把 .qa-agent/current/ 打包成 archive/run-<时间>.zip。
+
+    current/ 是唯一的运行态目录；需要交班或留档时归档为一个文件，
+    避免历史轮次长期堆在 .qa-agent 下。默认不清理 current。
+    """
+    repo = Path(args.repo).resolve()
+    current = repo / ".qa-agent" / "current"
+    if not current.is_dir():
+        raise QaAgentError(f"current 目录不存在：{current}")
+    archive_dir = repo / ".qa-agent" / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    run_id = dt.datetime.now(_CN_TZ).strftime("%Y%m%d-%H%M%S")
+    target = archive_dir / f"run-{run_id}.zip"
+    count = 0
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        for path in sorted(current.rglob("*")):
+            if path.is_file():
+                bundle.write(path, path.relative_to(current))
+                count += 1
+    write_json(archive_dir / "latest.json", {
+        "version": "1.0",
+        "archive": str(target.relative_to(repo)).replace("\\", "/"),
+        "fileCount": count,
+        "sizeBytes": target.stat().st_size,
+        "createdAt": utc_now(),
+    })
+    print(f"已归档 {count} 个文件：{target}")
+    if getattr(args, "clear", False):
+        for path in current.iterdir():
+            if path.name == "runs":
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        print("已清理 current/（保留 runs/）")
+
+
 def render_report(args: argparse.Namespace) -> None:
     """Render QA verdict report aligned with mockup-v1 design."""
     cases_data = read_json(Path(args.cases).resolve()) if args.cases else {"cases": []}
@@ -10315,7 +10553,8 @@ def render_report(args: argparse.Namespace) -> None:
     readiness_data = read_json(Path(args.readiness_check).resolve()) if getattr(args, "readiness_check", None) and Path(args.readiness_check).exists() else {}
     spec_tasks_data = read_json(Path(args.spec_tasks).resolve()) if getattr(args, "spec_tasks", None) and Path(args.spec_tasks).exists() else {}
 
-    output = Path(args.output).resolve()
+    repo_root = Path(args.repo).resolve() if getattr(args, "repo", None) else Path.cwd()
+    output = Path(args.output).resolve() if args.output else get_reports_dir(repo_root) / "report.html"
     qa_root = _resolve_qa_root(output, getattr(args, "repo", None))
     scope_ledger_path = qa_root / "current" / "scope-change-ledger.json"
     scope_ledger = read_json(scope_ledger_path) if scope_ledger_path.exists() else {}
@@ -11442,7 +11681,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", default=".")
     p.add_argument("--force", action="store_true", help="覆盖已生成的模板和 profile（不会覆盖本地密钥文件）")
     p.add_argument("--root-gitignore", action="store_true", help="追加推荐的根目录 .gitignore 片段")
-    p.add_argument("--track-reports", action="store_true", help="把 .qa-agent/reports/ 纳入 git 跟踪（默认忽略，避免运行日志被提交）")
+    p.add_argument("--track-reports", action="store_true", help="把 current/report*.html 纳入 git 跟踪（默认忽略）")
     p.add_argument("--agent", default=AGENT_CLAUDE, type=normalize_agent_name, choices=list(AGENT_CHOICES),
                    help="Agent 类型：claude-code / codex / both（两者都装，不覆盖已存在的）。兼容旧名 claude")
     p.add_argument("--verify-mysql-mcp", action="store_true", help="初始化后短暂启动 mysql_mcp 以验证数据库连通性")
@@ -11626,7 +11865,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", default=".")
     p.set_defaults(func=assert_code_review)
 
-    p = sub.add_parser("aggregate-runs", help="aggregate .qa-agent/runs/*.log into latest-run.json")
+    p = sub.add_parser("aggregate-runs", help="aggregate current/runs/*.log (legacy .qa-agent/runs also supported)")
     p.add_argument("--repo", default=".", help="repo root (default: cwd)")
     p.add_argument("--output", help="output path (default: <repo>/.qa-agent/current/latest-run.json)")
     p.set_defaults(func=aggregate_runs)
@@ -11706,7 +11945,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", default=".")
     p.add_argument("--config", default=".qa-agent/config/qa-agent.config.yaml")
     p.add_argument("--gate", required=True, choices=["unit", "api", "integration", "e2e", "review"])
-    p.add_argument("--output", default=".qa-agent/runs/run.json")
+    p.add_argument("--output", help="默认 current/runs/run.json（可用 paths.runsRoot 覆盖）")
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--continue-on-failure", action="store_true")
     p.set_defaults(func=run_commands)
@@ -11717,7 +11956,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 默认 None：run_loop 内部回落到完整 gate 列表；显式传 --gates 时才把
     # 「点名却没配命令」视为覆盖缺口，避免常规用法被误判 partial。
     p.add_argument("--gates", default=None, help="逗号分隔的 gate 列表；默认 unit,api,integration,e2e,review")
-    p.add_argument("--output", default=".qa-agent/runs/latest-run.json")
+    p.add_argument("--output", help="默认 current/runs/latest-run.json（可用 paths.runsRoot 覆盖）")
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--continue-on-failure", action="store_true")
     p.set_defaults(func=run_loop)
@@ -11827,6 +12066,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("paths", nargs="+")
     p.set_defaults(func=atomic_commit)
 
+    p = sub.add_parser("archive-run", help="把 current/ 打包成 archive/run-<时间>.zip")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--clear", action="store_true", help="归档后清理 current/（保留 runs/）")
+    p.set_defaults(func=archive_run)
+
     p = sub.add_parser("render-report", help="render self-contained HTML report")
     p.add_argument("--cases")
     p.add_argument("--run")
@@ -11836,7 +12080,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--completion-check", help="completion-check.json from assert-completion; missing explicit path marks report incomplete")
     p.add_argument("--risk-analysis", help="risk-analysis.json from analyze-risks")
     p.add_argument("--readiness-check", help="readiness-check.json from assert-readiness")
-    p.add_argument("--output", default=".qa-agent/reports/latest-report.html")
+    p.add_argument("--output", help="默认 current/report.html（可用 paths.reportsRoot 覆盖）")
     p.add_argument("--repo", help="仓库根目录（用于定位 .qa-agent；默认从 --output 向上查找）")
     p.add_argument("--title")
     # 归档副本功能（见 render_report 尾部的「方案 A」）一直没被接出来：
@@ -11857,7 +12101,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("render-real-local-e2e-report", help="render a dedicated real-local E2E HTML report from a summary JSON")
     p.add_argument("--run", required=True, help="real-local-e2e-summary.json path")
-    p.add_argument("--output", default=".qa-agent/reports/latest-real-local-e2e-report.html")
+    p.add_argument("--repo", default=".", help="仓库根目录（用于定位 .qa-agent；默认当前目录）")
+    p.add_argument("--output", help="默认 current/latest-real-local-e2e-report.html")
     p.add_argument("--normalized-json", help="optional normalized evidence JSON output")
     p.add_argument("--title")
     p.add_argument("--embed-screenshots", action="store_true")
