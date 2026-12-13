@@ -4001,6 +4001,7 @@ def coverage_balance_data(
     tolerance: float = 0.15,
     min_specs_override: str | None = None,
 ) -> dict[str, Any]:
+    spec_tasks_data = _require_dict(spec_tasks_data, "spec-tasks")
     tasks = spec_tasks_data.get("tasks", [])
     if not isinstance(tasks, list):
         raise QaAgentError("spec tasks root.tasks must be an array")
@@ -4122,6 +4123,13 @@ def coverage_balance(args: argparse.Namespace) -> None:
 
 def normalize_task_status(value: Any) -> str:
     return str(value or "").strip().lower().replace(" ", "-")
+
+
+def _require_dict(data: Any, label: str) -> dict[str, Any]:
+    """校验 JSON 根节点必须是对象，避免对 list/str 调 .get 时 AttributeError 裸崩。"""
+    if not isinstance(data, dict):
+        raise QaAgentError(f"{label} 根节点必须是 JSON 对象（object），实际是 {type(data).__name__}")
+    return data
 
 
 def meaningful_value(value: Any) -> bool:
@@ -4319,6 +4327,8 @@ def assert_completion_data(
     min_specs_override: str | None = None,
 ) -> dict[str, Any]:
     priorities = priorities or {"P0", "P1"}
+    cases_data = _require_dict(cases_data, "cases")
+    spec_tasks_data = _require_dict(spec_tasks_data, "spec-tasks")
     errors, normalized_cases = validate_cases_data(cases_data, mutate=True)
     blocking_case_errors = [error for error in errors if "technical quality gate" not in error]
     tasks = spec_tasks_data.get("tasks", [])
@@ -4642,30 +4652,74 @@ def _review_findings(review_data: dict[str, Any]) -> list[dict[str, Any]]:
     return findings
 
 
+RESOLVED_FLAG_TRUE_VALUES = {"true", "yes", "1", "resolved", "fixed"}
+
+
+def _flag_is_true(value: Any) -> bool:
+    """布尔标记归一：只认真布尔 True 与白名单字符串；"false"/"no"/"0" 一律视为未解决。"""
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in RESOLVED_FLAG_TRUE_VALUES
+    return False
+
+
 def _finding_is_resolved(finding: dict[str, Any]) -> bool:
     status = normalize_task_status(finding.get("status") or finding.get("resolution") or finding.get("state"))
     if status in REVIEW_RESOLVED_STATUSES:
         return True
-    return bool(finding.get("resolved") or finding.get("accepted") or finding.get("waived"))
+    # 历史缺陷：bool("false") 为真，字符串 "false" 的 finding 会被放行
+    return any(_flag_is_true(finding.get(key)) for key in ("resolved", "accepted", "waived"))
+
+
+def _parse_deferred_expiry(value: Any) -> dt.datetime:
+    """解析 deferredFindings.expiresAt：ISO 8601（含 Z）、纯日期、epoch 秒/毫秒。"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        seconds = float(value)
+        if seconds > 1e11:  # 毫秒时间戳
+            seconds /= 1000.0
+        return dt.datetime.fromtimestamp(seconds, tz=dt.timezone.utc)
+    text = str(value).strip()
+    if not text:
+        raise QaAgentError("deferredFindings.expiresAt 不能为空")
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        return _parse_deferred_expiry(float(text))
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        # 纯日期表示「当天结束前有效」，按东八区 23:59:59 处理
+        return dt.datetime.combine(dt.date.fromisoformat(text), dt.time(23, 59, 59), tzinfo=_CN_TZ)
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = dt.datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise QaAgentError(
+            f"无法解析 deferredFindings.expiresAt：{value!r}，需 ISO 8601 日期/时间或 epoch 数字"
+        ) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_CN_TZ)
+    return parsed
 
 
 def _resolve_deferred(deferred_list: list[dict[str, Any]]) -> dict[str, str]:
     """Return {findingId: deferredSince} for deferred findings that are still within their grace period."""
     active: dict[str, str] = {}
-    now_str = utc_now()
+    now = dt.datetime.now(_CN_TZ)
     for d in deferred_list:
+        if not isinstance(d, dict):
+            continue
         fid = d.get("id")
         if not fid:
             continue
         expires = d.get("expiresAt")
-        if expires and expires < now_str:
-            continue  # expired — back to blocking
+        if expires not in (None, ""):
+            if _parse_deferred_expiry(expires) < now:
+                continue  # expired — back to blocking
         since = d.get("deferredSince", "unknown")
         active[fid] = since
     return active
 
 
 def assert_code_review_data(review_data: dict[str, Any]) -> dict[str, Any]:
+    review_data = _require_dict(review_data, "code-review")
     findings: list[dict[str, Any]] = []
     status = normalize_task_status(review_data.get("status"))
     if not status:
@@ -4674,7 +4728,8 @@ def assert_code_review_data(review_data: dict[str, Any]) -> dict[str, Any]:
         findings.append({"type": "code-review-status-failed", "severity": "fail", "status": status})
     review_findings = _review_findings(review_data)
     # Resolve deferred findings: P0/P1 items listed in deferredFindings are non-blocking until expired
-    deferred = _resolve_deferred(review_data.get("deferredFindings", []))
+    deferred_raw = review_data.get("deferredFindings")
+    deferred = _resolve_deferred(deferred_raw if isinstance(deferred_raw, list) else [])
     blocking = []
     for finding in review_findings:
         severity = normalize_task_status(finding.get("severity") or finding.get("priority") or finding.get("level"))
@@ -4767,10 +4822,10 @@ def check_evidence_integrity(
       3. 每个 spec-task 的 sourceCaseId 都有对应执行记录。
       4. code-review.json 的 scope 必须是合法对象格式。
     """
-    cases_data = cases_data or {}
-    spec_tasks_data = spec_tasks_data or {}
-    latest_run_data = latest_run_data or {}
-    code_review_data = code_review_data or {}
+    cases_data = _require_dict(cases_data, "cases") if cases_data is not None else {}
+    spec_tasks_data = _require_dict(spec_tasks_data, "spec-tasks") if spec_tasks_data is not None else {}
+    latest_run_data = _require_dict(latest_run_data, "latest-run") if latest_run_data is not None else {}
+    code_review_data = _require_dict(code_review_data, "code-review") if code_review_data is not None else {}
 
     cases = cases_data.get("cases", []) if isinstance(cases_data.get("cases"), list) else []
     tasks = spec_tasks_data.get("tasks", []) if isinstance(spec_tasks_data.get("tasks"), list) else []
@@ -5709,29 +5764,32 @@ def init_layout(args: argparse.Namespace) -> None:
             if not keep.exists():
                 keep.write_text("", encoding="utf-8")
     gitignore = qa_root / ".gitignore"
+    runtime_entries = ["/current/", "/runs/", "/tmp/", "/local/"]
+    if not track_reports:
+        runtime_entries.append("/reports/")
+    tracked_entries = ["!/config/", "!/cases/", "!/profiles/", "!/risk-rules/", "!/fixtures/", "!/knowledge/"]
+    if track_reports:
+        tracked_entries.append("!/reports/")
+    gitignore_lines = [
+        "# QA Agent runtime artifacts",
+        *runtime_entries,
+        "/*.json",
+        "/*.html",
+        "",
+        "# Long-lived QA Agent knowledge (team-shared, git-tracked)",
+        *tracked_entries,
+        "!/.gitignore",
+        "",
+    ]
     if getattr(args, "write_gitignore", False) or not gitignore.exists():
-        runtime_entries = ["/current/", "/runs/", "/tmp/", "/local/"]
-        if not track_reports:
-            runtime_entries.append("/reports/")
-        tracked_entries = ["!/config/", "!/cases/", "!/profiles/", "!/risk-rules/", "!/fixtures/", "!/knowledge/"]
-        if track_reports:
-            tracked_entries.append("!/reports/")
-        gitignore.write_text(
-            "\n".join(
-                [
-                    "# QA Agent runtime artifacts",
-                    *runtime_entries,
-                    "/*.json",
-                    "/*.html",
-                    "",
-                    "# Long-lived QA Agent knowledge (team-shared, git-tracked)",
-                    *tracked_entries,
-                    "!/.gitignore",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
+        gitignore.write_text("\n".join(gitignore_lines), encoding="utf-8")
+    else:
+        # 文件已存在时只补齐缺失条目，保留用户自定义规则
+        existing_lines = gitignore.read_text(encoding="utf-8").splitlines()
+        missing = [line for line in gitignore_lines if line and line not in existing_lines]
+        if missing:
+            merged = gitignore.read_text(encoding="utf-8").rstrip("\n") + "\n" + "\n".join(missing) + "\n"
+            gitignore.write_text(merged, encoding="utf-8")
     root_gitignore = repo / ".gitignore"
     snippet = [
         "# QA Agent tracked knowledge, ignored runtime",
@@ -5793,7 +5851,25 @@ def seed_e2e_lib(repo: Path, *, force: bool = False) -> str:
     return str(target)
 
 
+def _parse_dotenv_value(raw_value: str) -> str:
+    """解析 dotenv 的值部分：支持单/双引号包裹（引号内 # 保留）与引号后的行尾注释。"""
+    value = raw_value.strip()
+    if not value:
+        return ""
+    quote = value[0]
+    if quote in {"'", '"'}:
+        end = value.find(quote, 1)
+        # 引号内内容原样保留，引号之后一律视为注释
+        return value[1:end] if end != -1 else value[1:]
+    # 未加引号：` #` 之后是注释
+    comment_index = value.find(" #")
+    if comment_index != -1:
+        value = value[:comment_index]
+    return value.strip()
+
+
 def parse_dotenv(path: Path) -> dict[str, str]:
+    """解析 .env 文件：支持 export 前缀、引号包裹（引号内 # 保留）、引号后行尾注释。"""
     values: dict[str, str] = {}
     if not path.exists():
         return values
@@ -5802,10 +5878,9 @@ def parse_dotenv(path: Path) -> dict[str, str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
+        key = re.sub(r"^export\s+", "", key.strip())
         if key:
-            values[key] = value
+            values[key] = _parse_dotenv_value(value)
     return values
 
 
@@ -6259,7 +6334,8 @@ def init_project(args: argparse.Namespace) -> None:
     init_layout(
         argparse.Namespace(
             repo=str(repo),
-            write_gitignore=True,
+            # 已有 .gitignore 时只补齐缺失条目，不覆盖用户自定义规则
+            write_gitignore=False,
             root_gitignore=getattr(args, "root_gitignore", False),
             track_reports=getattr(args, "track_reports", False),
             json=None,
@@ -6271,6 +6347,7 @@ def init_project(args: argparse.Namespace) -> None:
             output=str(config_path),
             repo=str(repo),
             agent=normalize_agent_name(getattr(args, "agent", AGENT_CLAUDE)),
+            force=force,
         )
     )
     profile = detect_project_test_profile(repo)
@@ -6381,12 +6458,17 @@ def init_config(args: argparse.Namespace) -> None:
     output = Path(args.output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     repo = Path(getattr(args, "repo", output.parent.parent)).resolve()
-    if getattr(args, "skip_detect_commands", False) or not repo.exists():
+    force = bool(getattr(args, "force", False))
+    if output.exists() and not force:
+        # 已存在的配置可能包含用户手写的 commands/maxRepairLoops/repair，默认不覆盖
+        print(f"配置已存在，跳过写入：{output}（如需重建请加 --force）")
+    elif getattr(args, "skip_detect_commands", False) or not repo.exists():
         shutil.copyfile(ASSETS / "ming-qa.config.example.yaml", output)
+        print(f"已写入配置：{output}")
     else:
         profile = detect_project_test_profile(repo)
         output.write_text(render_config_yaml(detect_base_branch(repo), profile["commands"]), encoding="utf-8")
-    print(f"已写入配置：{output}")
+        print(f"已写入配置：{output}")
     if not repo.exists():
         return
 
@@ -6432,9 +6514,10 @@ def init_config(args: argparse.Namespace) -> None:
 def run_commands(args: argparse.Namespace) -> None:
     repo = Path(args.repo).resolve()
     config = load_config(Path(args.config).resolve())
-    commands = config_mapping(config, "commands").get(args.gate, [])
+    # 与 run_gate 一致：配置类型不符（映射被解析成字符串等）按「未配置命令」处理，不遍历 mapping 的键
+    commands = configured_commands(config, args.gate)
     if not commands:
-        raise QaAgentError(f"No commands configured for gate: {args.gate}")
+        raise QaAgentError(f"No commands configured for gate: {args.gate} (no commands configured)")
     run = {
         "version": "1.0",
         "startedAt": utc_now(),
@@ -6585,6 +6668,7 @@ def update_results(args: argparse.Namespace) -> None:
     if errors:
         raise QaAgentError("Invalid cases: " + "; ".join(errors))
     run_data = read_json(Path(args.run).resolve())
+    run_data = _require_dict(run_data, "latest-run")
     EVIDENCE_MISSING = "__evidence_missing__"
     explicit_case_status: dict[str, dict[str, Any]] = {}
     for result in run_data.get("caseResults", []):
@@ -6741,23 +6825,11 @@ _ENV_OPTIONAL_PREFIXES = ("QA_USER_USERNAME", "QA_API_BASE_URL", "QA_WEB_BASE_UR
 
 
 def _load_env(repo: Path) -> dict[str, str]:
-    """分层加载 config/env.shared → local/.env，返回环境变量字典。"""
+    """分层加载 config/env.shared → local/.env，返回环境变量字典（解析逻辑统一走 parse_dotenv）。"""
     env_vars: dict[str, str] = {}
     for env_path in [repo / ".qa-agent" / "config" / "env.shared",
                      repo / ".qa-agent" / "local" / ".env"]:
-        if not env_path.exists():
-            continue
-        raw = env_path.read_text(encoding="utf-8")
-        for line in raw.splitlines():
-            line = line.strip().replace("\r", "")
-            if not line or line.startswith("#"):
-                continue
-            if "=" not in line:
-                continue
-            key, _, val = line.partition("=")
-            key = key.strip()
-            val = val.strip().strip("\"'")
-            env_vars[key] = val
+        env_vars.update(parse_dotenv(env_path))
     return env_vars
 
 
@@ -6771,6 +6843,16 @@ def _derive_case_id(stem: str) -> str:
     return stem
 
 
+def _safe_file_fragment(value: str) -> str:
+    """把值清洗成单层文件名片段：非法字符替换为 '-'，空值回退 'default'。
+
+    历史缺陷：case_id 未清洗就拼进 runs/run-*.log 文件名，`--case-id a/b`
+    直接把路径拆到不存在的子目录，抛 FileNotFoundError 并被误报成 exit 2。
+    """
+    text = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "")).strip("-.")
+    return text or "default"
+
+
 def _record_run_sidecar(repo: Path, case_id: str, task_id: str, script_name: str,
                         return_code: int, stdout: str, stderr: str,
                         case_ids: list[str] | None = None) -> None:
@@ -6778,16 +6860,17 @@ def _record_run_sidecar(repo: Path, case_id: str, task_id: str, script_name: str
     runs_dir = repo / ".qa-agent" / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     slug = spec_slug(case_id) or "default"
+    file_case = _safe_file_fragment(case_id)
     # 毫秒时间戳：旧实现用秒级 int(time.time())，同一秒内连续执行两次
     # （run-loop 逐条跑、多用例套件）会生成同名文件，后一次把前一次的 log 和
     # sidecar 直接覆盖掉，聚合看到的是「少了一次执行」。
     epoch = int(time.time() * 1000)
-    log_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.log"
-    sidecar_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.meta.json"
+    log_path = runs_dir / f"run-{file_case}-{slug}-{epoch}.log"
+    sidecar_path = runs_dir / f"run-{file_case}-{slug}-{epoch}.meta.json"
     while log_path.exists() or sidecar_path.exists():
         epoch += 1
-        log_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.log"
-        sidecar_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.meta.json"
+        log_path = runs_dir / f"run-{file_case}-{slug}-{epoch}.log"
+        sidecar_path = runs_dir / f"run-{file_case}-{slug}-{epoch}.meta.json"
     log_path.write_text(
         f"# run {script_name}\n"
         f"# executed: {dt.datetime.now().isoformat()}\n"
@@ -7778,6 +7861,8 @@ def atomic_commit(args: argparse.Namespace) -> None:
     commit_args = ["git", "commit", "-m", args.message]
     if args.body:
         commit_args.extend(["-m", args.body])
+    # 带 pathspec 提交：只提交本次 paths，避免把用户预暂存的其他文件一起带进提交
+    commit_args.extend(["--", *args.paths])
     commit = run_cmd(commit_args, repo, timeout=120)
     print(commit["stdout"] or commit["stderr"])
     if commit["exitCode"] != 0:
@@ -10200,6 +10285,23 @@ def _extract_cr_scope_files(cr_data: dict[str, Any]) -> list[str]:
     return []
 
 
+def _resolve_qa_root(output: Path, repo_arg: str | None = None) -> Path:
+    """定位 .qa-agent 根目录。
+
+    历史缺陷：render-report 用 output.parent.parent 硬推 .qa-agent，
+    --output 不在 .qa-agent/<dir>/ 下时会静默丢掉 scope-change-ledger /
+    environment-checks / qa-fixes 区块，还把错误的目录当 git cwd。
+    优先用 --repo，其次从 output 向上查找含 .qa-agent/current 的目录。
+    """
+    if repo_arg:
+        return Path(repo_arg).resolve() / ".qa-agent"
+    for parent in [output.parent, *output.parent.parents]:
+        candidate = parent / ".qa-agent"
+        if (candidate / "current").is_dir():
+            return candidate
+    return output.parent.parent
+
+
 def render_report(args: argparse.Namespace) -> None:
     """Render QA verdict report aligned with mockup-v1 design."""
     cases_data = read_json(Path(args.cases).resolve()) if args.cases else {"cases": []}
@@ -10214,14 +10316,15 @@ def render_report(args: argparse.Namespace) -> None:
     spec_tasks_data = read_json(Path(args.spec_tasks).resolve()) if getattr(args, "spec_tasks", None) and Path(args.spec_tasks).exists() else {}
 
     output = Path(args.output).resolve()
-    scope_ledger_path = output.parent.parent / "current" / "scope-change-ledger.json"
+    qa_root = _resolve_qa_root(output, getattr(args, "repo", None))
+    scope_ledger_path = qa_root / "current" / "scope-change-ledger.json"
     scope_ledger = read_json(scope_ledger_path) if scope_ledger_path.exists() else {}
-    env_checks_path = output.parent.parent / "current" / "environment-checks.json"
+    env_checks_path = qa_root / "current" / "environment-checks.json"
     env_data = read_json(env_checks_path) if env_checks_path.exists() else {}
     env_checks = env_data.get("checks", []) if isinstance(env_data, dict) else []
 
     # QA 修复的代码（atomic-commit 记录的 qa-fixes.json）
-    qa_fixes_path = output.parent.parent / "current" / "qa-fixes.json"
+    qa_fixes_path = qa_root / "current" / "qa-fixes.json"
     qa_fixes_data = read_json(qa_fixes_path) if qa_fixes_path.exists() else {}
     qa_fix_files: list[str] = []
     for _f in (qa_fixes_data.get("fixes") or []):
@@ -10277,7 +10380,7 @@ def render_report(args: argparse.Namespace) -> None:
         # "fatal: not a git repository" 直接打到使用者终端，看起来像渲染失败。
         branch = _sp.check_output(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(output.parent.parent.parent),
+            cwd=str(qa_root.parent),
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -11350,6 +11453,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("init-config", help="write example config")
     p.add_argument("--output", default=".qa-agent/config/qa-agent.config.yaml")
+    p.add_argument("--force", action="store_true", help="覆盖已存在的配置文件")
     p.add_argument("--repo", default=".", help="target repo for optional Playwright Test Agents auto-install")
     p.add_argument("--loop", default=AGENT_CODEX, type=normalize_agent_name, choices=[AGENT_CODEX, AGENT_CLAUDE],
                    help="agent loop for Playwright Test Agents（codex / claude-code）")
@@ -11366,6 +11470,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("init", help="initialize .qa-agent config")
     p.add_argument("--output", default=".qa-agent/config/qa-agent.config.yaml")
+    p.add_argument("--force", action="store_true", help="覆盖已存在的配置文件")
     p.add_argument("--repo", default=".", help="target repo for optional Playwright Test Agents auto-install")
     p.add_argument("--loop", default=AGENT_CODEX, type=normalize_agent_name, choices=[AGENT_CODEX, AGENT_CLAUDE],
                    help="agent loop for Playwright Test Agents（codex / claude-code）")
@@ -11732,6 +11837,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--risk-analysis", help="risk-analysis.json from analyze-risks")
     p.add_argument("--readiness-check", help="readiness-check.json from assert-readiness")
     p.add_argument("--output", default=".qa-agent/reports/latest-report.html")
+    p.add_argument("--repo", help="仓库根目录（用于定位 .qa-agent；默认从 --output 向上查找）")
     p.add_argument("--title")
     # 归档副本功能（见 render_report 尾部的「方案 A」）一直没被接出来：
     # 实现里用 getattr(args, "module"/"run_type") 取值，而这两个参数从未注册，
