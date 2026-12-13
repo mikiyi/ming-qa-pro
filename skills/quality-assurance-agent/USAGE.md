@@ -261,6 +261,9 @@ manifest.json 结构：
 
 manifest 现在覆盖用例确认（`promote-cases`）、执行循环（`run-loop`）、结果回写（`update-results`）、代码评审（`assert-code-review`）四个阶段，中断后可以直接读 manifest 判断跑到了哪一步、要不要继续跑循环（看 `loopIteration`/`loopStatus`/`maxRepairLoops`）。
 
+`loopStatus` 取值：`passed` / `failed` / `skipped`。所有 gate 都没配命令时落到
+`skipped`（不算通过，进程非零退出），避免「零命令」被下游读成已验收。
+
 下游 AI skill 中只需 `Read .qa-agent/current/manifest.json` 即可获取上游所有产物路径，无需从自然语言参数中重新描述。
 
 ### safe-write-json：安全写入中文 JSON

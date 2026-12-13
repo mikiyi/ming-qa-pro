@@ -5313,6 +5313,10 @@ def parse_scalar(value: str) -> Any:
     value = value.strip()
     if value in {"[]", ""}:
         return []
+    # 没有 pyyaml 时走这里；`commands: {}` 曾经被当成字符串 "{}"，
+    # 下游 config.get("commands", {}).get(...) 于是抛 AttributeError。
+    if value == "{}":
+        return {}
     if value in {"true", "false"}:
         return value == "true"
     if _is_quoted(value):
@@ -6123,7 +6127,7 @@ def init_config(args: argparse.Namespace) -> None:
 def run_commands(args: argparse.Namespace) -> None:
     repo = Path(args.repo).resolve()
     config = load_config(Path(args.config).resolve())
-    commands = config.get("commands", {}).get(args.gate, [])
+    commands = config_mapping(config, "commands").get(args.gate, [])
     if not commands:
         raise QaAgentError(f"No commands configured for gate: {args.gate}")
     run = {
@@ -6147,8 +6151,18 @@ def run_commands(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def config_mapping(config: dict[str, Any], key: str) -> dict[str, Any]:
+    """取配置里的一段映射；类型不符时返回空字典。
+
+    手写 YAML 子集解析在遇到不认识的写法时可能把映射解析成字符串，
+    直接 ``config.get(key, {}).get(...)`` 会抛 AttributeError 裸崩。
+    """
+    value = config.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 def configured_commands(config: dict[str, Any], gate: str) -> list[str]:
-    commands = config.get("commands", {}).get(gate, [])
+    commands = config_mapping(config, "commands").get(gate, [])
     return commands if isinstance(commands, list) else []
 
 
@@ -6172,7 +6186,7 @@ def run_gate(repo: Path, gate: str, commands: list[str], timeout: int, continue_
 def run_loop(args: argparse.Namespace) -> None:
     repo = Path(args.repo).resolve()
     config = load_config(Path(args.config).resolve())
-    max_loops = int(config.get("qualityGates", {}).get("maxRepairLoops", 5))
+    max_loops = int(config_mapping(config, "qualityGates").get("maxRepairLoops", 5))
     gates = args.gates.split(",") if args.gates else ["unit", "api", "integration", "e2e", "review"]
     harness = {
         "version": "1.0",
@@ -6182,43 +6196,52 @@ def run_loop(args: argparse.Namespace) -> None:
         "iterations": [],
     }
     final_status = "passed"
-    for index in range(1, max_loops + 1):
-        iteration = {"index": index, "startedAt": utc_now(), "gates": []}
-        failed_gate = None
-        for gate in gates:
-            gate = gate.strip()
-            if not gate:
-                continue
-            gate_result = run_gate(
-                repo,
-                gate,
-                configured_commands(config, gate),
-                timeout=args.timeout,
-                continue_on_failure=args.continue_on_failure,
-            )
-            iteration["gates"].append(gate_result)
-            if gate_result["status"] == "failed":
-                failed_gate = gate
-                break
-        iteration["finishedAt"] = utc_now()
-        iteration["status"] = "failed" if failed_gate else "passed"
-        if failed_gate:
-            iteration["failedGate"] = failed_gate
-            iteration["repairRequired"] = True
-            final_status = "failed"
-        else:
-            final_status = "passed"
-        harness["iterations"].append(iteration)
-        # The Codex agent performs code repair between harness invocations; the
-        # deterministic harness stops at the first failed iteration with evidence.
-        if failed_gate or final_status == "passed":
+    iteration = {"index": 1, "startedAt": utc_now(), "gates": []}
+    failed_gate = None
+    executed_gates = 0
+    for gate in gates:
+        gate = gate.strip()
+        if not gate:
+            continue
+        gate_result = run_gate(
+            repo,
+            gate,
+            configured_commands(config, gate),
+            timeout=args.timeout,
+            continue_on_failure=args.continue_on_failure,
+        )
+        iteration["gates"].append(gate_result)
+        if gate_result["status"] == "passed":
+            executed_gates += 1
+        if gate_result["status"] == "failed":
+            failed_gate = gate
             break
+    iteration["finishedAt"] = utc_now()
+    if failed_gate:
+        iteration["status"] = "failed"
+        iteration["failedGate"] = failed_gate
+        iteration["repairRequired"] = True
+        final_status = "failed"
+    elif executed_gates == 0:
+        # 一个命令都没跑就不能算通过：所有gate都因未配置命令而跳过时，
+        # 这里必须落到 skipped，否则「零命令」会被下游读成已验收。
+        iteration["status"] = "skipped"
+        final_status = "skipped"
+        harness["reason"] = "no commands configured for any gate"
+    else:
+        iteration["status"] = "passed"
+        final_status = "passed"
+    harness["iterations"].append(iteration)
+    # 修复由外部 agent 在两次调用之间完成，单次调用只跑一轮：这里原来写成
+    # `if failed_gate or final_status == "passed": break`，条件恒真，导致
+    # maxRepairLoops 与 max_loops_exhausted 实际不可达，已删掉假循环。
     harness["finishedAt"] = utc_now()
     harness["status"] = final_status
-    if final_status == "failed" and len(harness["iterations"]) >= max_loops:
-        harness["status"] = "max_loops_exhausted"
     output_path = Path(args.output).resolve()
     write_json(output_path, harness)
+    if final_status == "skipped":
+        print("未执行任何门禁命令：配置里没有可运行的 commands，本次运行不算通过。")
+        print("先补 commands（例如 unit: [\"mvn -q test\"]）再重跑。")
     print(f"已写入循环执行结果：{output_path}（{harness['status']}）")
     update_manifest(
         repo,
