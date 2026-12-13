@@ -55,6 +55,7 @@ def _run(repo: Path, *args: str) -> subprocess.CompletedProcess:
         cwd=str(repo),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         errors="replace",
         env=env,
     )
@@ -74,7 +75,8 @@ def project(tmp_path: Path):
     (repo / ".qa-agent/cases").mkdir(parents=True)
 
     def git(*a: str) -> None:
-        subprocess.run(["git", *a], cwd=str(repo), capture_output=True, text=True)
+        subprocess.run(["git", *a], cwd=str(repo), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
 
     git("init", "-q")
     git("add", "-A")

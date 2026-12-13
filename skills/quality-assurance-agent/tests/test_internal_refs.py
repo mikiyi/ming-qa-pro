@@ -98,6 +98,7 @@ def test_cli_refuses_to_run_without_sentinels_when_required(tmp_path):
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         errors="replace",
         env=env,
     )
@@ -122,6 +123,7 @@ def _run_cli(cwd: Path, *args: str) -> subprocess.CompletedProcess:
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         errors="replace",
         env=env,
     )
@@ -208,6 +210,8 @@ def _make_junction(link: Path, target: Path) -> bool:
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     return proc.returncode == 0
 

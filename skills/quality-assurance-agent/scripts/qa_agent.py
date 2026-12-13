@@ -20,8 +20,9 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 # 脚本目录自举。
@@ -347,43 +348,91 @@ def write_json(path: Path, data: Any) -> None:
 
 # ── 项目经验记忆（knowledge） ─────────────────────────────
 
+# 文件名里不允许出现的字符（Windows 保留字符 + 路径分隔符 + 控制字符）。
+_UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def safe_name_slug(value: str, *, label: str = "名称") -> str:
+    """把传入的名字校验成单层文件名片段。
+
+    历史缺陷：knowledge 文件名与报告归档副本名直接拼用户传入的 module，
+    `--module ../../evil` 就能把文件写到 `.qa-agent/` 之外。这里直接拒绝
+    路径分隔符与 `..`，而不是悄悄替换成别的名字——文件名必须与传入值一致，
+    使用者才能预期产物落在哪。
+    """
+    text = str(value or "").strip()
+    if not text:
+        raise QaAgentError(f"{label}不能为空")
+    if text in {".", ".."}:
+        raise QaAgentError(f"{label}非法：{value!r}")
+    if _UNSAFE_FILENAME_CHARS.search(text):
+        raise QaAgentError(f"{label}含非法路径字符：{value!r}")
+    return text
+
+
+def _read_json_strict_bom(path: Path, *, label: str) -> Any:
+    """读取 JSON：剥离 BOM；内容损坏直接报错，绝不当作空文件覆盖。
+
+    历史缺陷：knowledge / manifest 的读取把 JSONDecodeError 吞掉并返回 {}，
+    紧接着的写入就把损坏文件（或带 BOM 的文件）整份替换成空数据——只读命令
+    也会静默丢数据。
+    """
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except OSError as exc:
+        raise QaAgentError(f"读取{label}失败: {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise QaAgentError(f"{label}文件损坏，请先修复或删除: {path}: {exc}") from exc
+
+
+def _knowledge_entries(raw: Any) -> list[dict[str, Any]]:
+    """把两种历史格式统一成条目列表：`{"module","entries":[...]}` 或裸列表。"""
+    if isinstance(raw, dict):
+        entries = raw.get("entries")
+        if isinstance(entries, list):
+            return [e for e in entries if isinstance(e, dict)]
+        return [raw] if raw else []
+    if isinstance(raw, list):
+        return [e for e in raw if isinstance(e, dict)]
+    return []
+
+
+def _knowledge_path(knowledge_dir: Path, module: str) -> Path:
+    name = safe_name_slug(module, label="模块名")
+    return knowledge_dir / f"{name}.json"
+
+
 def save_knowledge(repo: Path, module: str, entry: dict[str, Any]) -> Path:
     """向 .qa-agent/knowledge/<module>.json 追加一条经验记录。"""
     knowledge_dir = repo / ".qa-agent" / "knowledge"
     knowledge_dir.mkdir(parents=True, exist_ok=True)
-    path = knowledge_dir / f"{module}.json"
-    data: dict[str, Any] = {"module": module, "entries": []}
+    path = _knowledge_path(knowledge_dir, module)
+    entries: list[dict[str, Any]] = []
     if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError):
-            pass
+        entries = _knowledge_entries(_read_json_strict_bom(path, label="知识库"))
     entry.setdefault("recordedAt", utc_now())
-    data["entries"].append(entry)
-    write_json(path, data)
+    entries.append(entry)
+    write_json(path, {"module": module, "entries": entries})
     return path
 
 
-def load_knowledge(repo: Path, module: str | None = None) -> dict[str, Any]:
-    """加载 .qa-agent/knowledge/ 目录下的经验记录。module 为空时加载全部。"""
+def load_knowledge(repo: Path, module: str | None = None) -> Any:
+    """加载 .qa-agent/knowledge/ 目录下的经验记录。module 为空时加载全部。
+
+    返回原始 JSON 结构（可能是 `{"module","entries"}` 或裸列表），
+    由 `_knowledge_entries` 统一归一，读端不再假设单一格式。
+    """
     knowledge_dir = repo / ".qa-agent" / "knowledge"
     if not knowledge_dir.exists():
         return {}
     if module:
-        path = knowledge_dir / f"{module}.json"
-        if path.exists():
-            try:
-                return json.loads(path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, ValueError):
-                return {}
-        return {}
+        path = _knowledge_path(knowledge_dir, module)
+        if not path.exists():
+            return {}
+        return _read_json_strict_bom(path, label="知识库")
     all_knowledge: dict[str, Any] = {}
     for path in sorted(knowledge_dir.glob("*.json")):
-        mod_name = path.stem
-        try:
-            all_knowledge[mod_name] = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError):
-            pass
+        all_knowledge[path.stem] = _read_json_strict_bom(path, label="知识库")
     return all_knowledge
 
 
@@ -414,38 +463,30 @@ def cmd_show_knowledge(args: argparse.Namespace) -> None:
         print("暂无经验记录")
         return
 
-    # 规范化为统一格式：{module: [entries]}
+    # 统一成 {module: [entries]}：写入端产 {"module","entries"}，历史数据是裸列表，
+    # 读到哪种都不能崩（此前对裸 dict 直接 .get("category")，真实 CLI 报 AttributeError）。
     if module_arg:
-        # 单模块模式：load_knowledge 返回 list，需要包装成 dict
-        if isinstance(data, list):
-            data = {module_arg: data}
-        else:
-            # 如果返回的是 dict（旧格式兼容），保持不变
-            pass
+        normalized = {module_arg: _knowledge_entries(data)}
+    elif isinstance(data, dict):
+        normalized = {name: _knowledge_entries(raw) for name, raw in data.items()}
     else:
-        # 全模块模式：load_knowledge 已经返回 {module: list}
-        pass
+        normalized = {"unknown": _knowledge_entries(data)}
 
     # 如果指定了 --category，过滤结果
     if getattr(args, "category", None):
         category = args.category
-        filtered_data = {}
-        for module, entries in data.items():
-            if isinstance(entries, list):
-                filtered_entries = [e for e in entries if e.get("category") == category]
-                if filtered_entries:
-                    filtered_data[module] = filtered_entries
-            else:
-                # 旧格式兼容：单个 entry 对象
-                if entries.get("category") == category:
-                    filtered_data[module] = entries
+        filtered_data: dict[str, list[dict[str, Any]]] = {}
+        for module, entries in normalized.items():
+            filtered_entries = [e for e in entries if e.get("category") == category]
+            if filtered_entries:
+                filtered_data[module] = filtered_entries
 
         if not filtered_data:
             print(f"未找到分类为 '{category}' 的经验记录")
             return
-        data = filtered_data
+        normalized = filtered_data
 
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+    print(json.dumps(normalized, ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------------------
@@ -473,6 +514,49 @@ def _repo_rel(repo: Path, path: Path) -> str:
         return str(path).replace("\\", "/")
 
 
+_MANIFEST_LOCK_TIMEOUT = 5.0
+# 持锁进程崩溃会留下锁文件；超过这个年龄视为失效并回收，
+# 否则一次崩溃就把 manifest 永久锁死。
+_MANIFEST_LOCK_STALE = 30.0
+
+
+@contextmanager
+def _exclusive_lock(lock_path: Path, *, timeout: float | None = None) -> Iterator[None]:
+    """基于 `O_CREAT | O_EXCL` 的跨进程互斥锁（Windows / POSIX 行为一致）。"""
+    if timeout is None:
+        timeout = _MANIFEST_LOCK_TIMEOUT
+    deadline = time.monotonic() + timeout
+    fd: int | None = None
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                age = time.time() - lock_path.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > _MANIFEST_LOCK_STALE:
+                try:
+                    lock_path.unlink()
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise QaAgentError(f"等待 manifest 锁超时：{lock_path}")
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        try:
+            os.close(fd)  # type: ignore[arg-type]
+        finally:
+            try:
+                lock_path.unlink()
+            except OSError:
+                pass
+
+
 def update_manifest(repo: Path, *, stage: str | None = None,
                     artifact: dict[str, str] | None = None,
                     status: dict[str, str] | None = None) -> Path:
@@ -485,23 +569,25 @@ def update_manifest(repo: Path, *, stage: str | None = None,
     """
     manifest_file = repo / MANIFEST_PATH
     manifest_file.parent.mkdir(parents=True, exist_ok=True)
-    data: dict[str, Any] = {}
-    if manifest_file.exists():
-        try:
-            data = json.loads(manifest_file.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError):
-            data = {}
-    data.setdefault("version", "1.0")
-    data.setdefault("artifacts", {})
-    data.setdefault("status", {})
-    if stage:
-        data["currentStage"] = stage
-    if artifact:
-        data["artifacts"].update(artifact)
-    if status:
-        data["status"].update(status)
-    data["updatedAt"] = utc_now()
-    write_json(manifest_file, data)
+    # 读-改-写必须串行：两个 skill 同时更新时，后写的一方会把先写的阶段状态整段覆盖。
+    with _exclusive_lock(manifest_file.with_suffix(".lock")):
+        data: dict[str, Any] = {}
+        if manifest_file.exists():
+            raw = _read_json_strict_bom(manifest_file, label="manifest")
+            if not isinstance(raw, dict):
+                raise QaAgentError(f"manifest 根节点必须是对象：{manifest_file}")
+            data = raw
+        data.setdefault("version", "1.0")
+        data.setdefault("artifacts", {})
+        data.setdefault("status", {})
+        if stage:
+            data["currentStage"] = stage
+        if artifact:
+            data["artifacts"].update(artifact)
+        if status:
+            data["status"].update(status)
+        data["updatedAt"] = utc_now()
+        write_json(manifest_file, data)
     return manifest_file
 
 
@@ -6625,7 +6711,9 @@ def cmd_manifest(args: argparse.Namespace) -> None:
     if not manifest_file.exists():
         print(f"manifest 不存在（{manifest_file}），先执行 QA 阶段命令生成")
         return
-    data = json.loads(manifest_file.read_text(encoding="utf-8"))
+    data = _read_json_strict_bom(manifest_file, label="manifest")
+    if not isinstance(data, dict):
+        raise QaAgentError(f"manifest 根节点必须是对象：{manifest_file}")
     if not getattr(args, "brief", False):
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return
@@ -6690,8 +6778,16 @@ def _record_run_sidecar(repo: Path, case_id: str, task_id: str, script_name: str
     runs_dir = repo / ".qa-agent" / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     slug = spec_slug(case_id) or "default"
-    epoch = int(time.time())
+    # 毫秒时间戳：旧实现用秒级 int(time.time())，同一秒内连续执行两次
+    # （run-loop 逐条跑、多用例套件）会生成同名文件，后一次把前一次的 log 和
+    # sidecar 直接覆盖掉，聚合看到的是「少了一次执行」。
+    epoch = int(time.time() * 1000)
     log_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.log"
+    sidecar_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.meta.json"
+    while log_path.exists() or sidecar_path.exists():
+        epoch += 1
+        log_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.log"
+        sidecar_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.meta.json"
     log_path.write_text(
         f"# run {script_name}\n"
         f"# executed: {dt.datetime.now().isoformat()}\n"
@@ -6719,7 +6815,6 @@ def _record_run_sidecar(repo: Path, case_id: str, task_id: str, script_name: str
         "executedAt": dt.datetime.now(_CN_TZ).isoformat(timespec="seconds"),
         "outcome": "PASS" if return_code == 0 else "FAIL",
     }
-    sidecar_path = runs_dir / f"run-{case_id}-{slug}-{epoch}.meta.json"
     write_json(sidecar_path, sidecar)
     print(f"[ming-qa] 日志: {log_path}")
 
@@ -6744,6 +6839,19 @@ def interpreter_argv_for_script(script_path: Path) -> list[str]:
             raise QaAgentError(f"{suffix} 脚本需要 Node.js，但 PATH 里找不到 node")
         return [node, str(script_path)]
     return [shutil.which("bash") or "bash", str(script_path)]
+
+
+# coreutils `timeout` 的约定：超时终止用 124 表示，和脚本自身的失败退出码区分开。
+TIMEOUT_EXIT_CODE = 124
+
+
+def _timeout_stream(value: Any) -> str:
+    """把 TimeoutExpired 里捕获到的部分输出统一成文本。"""
+    if not value:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
 
 
 def run_with_env(args: argparse.Namespace) -> None:
@@ -6784,13 +6892,6 @@ def run_with_env(args: argparse.Namespace) -> None:
     env_os.update(env_vars)
     env_os.update(extra_vars)
     env_os["PYTHONIOENCODING"] = "utf-8"
-    result = sp.run(argv, cwd=str(repo), env=env_os,
-                    capture_output=True, encoding="utf-8", errors="replace",
-                    timeout=getattr(args, "timeout", 120))
-    if result.stdout:
-        print(result.stdout)
-    if result.stderr:
-        print(result.stderr, file=sys.stderr)
 
     # case_id：显式 --case-id 优先，其次 --case-ids 的第一项，最后从脚本名推断
     explicit_case_id = (getattr(args, "case_id", None) or "").strip()
@@ -6800,14 +6901,35 @@ def run_with_env(args: argparse.Namespace) -> None:
         if part.strip()
     ]
     case_id = explicit_case_id or (declared_ids[0] if declared_ids else "") or _derive_case_id(script_path.stem)
+
+    timeout = getattr(args, "timeout", 120)
+    try:
+        result = sp.run(argv, cwd=str(repo), env=env_os,
+                        capture_output=True, encoding="utf-8", errors="replace",
+                        timeout=timeout)
+        exit_code, stdout, stderr = result.returncode, result.stdout, result.stderr
+    except sp.TimeoutExpired as exc:
+        # 超时也要留下执行证据：旧实现让 TimeoutExpired 裸冒泡，runs/ 里既没有 log
+        # 也没有 sidecar，聚合时这条用例看上去「从没跑过」，比明确失败更难排查。
+        exit_code = TIMEOUT_EXIT_CODE
+        stdout = _timeout_stream(exc.stdout)
+        stderr = _timeout_stream(exc.stderr)
+        timeout_note = f"[run-with-env] 超过 {timeout}s 未结束，进程已被终止（exit_code={TIMEOUT_EXIT_CODE}）"
+        stderr = f"{stderr}\n{timeout_note}".strip()
+
+    if stdout:
+        print(stdout)
+    if stderr:
+        print(stderr, file=sys.stderr)
+
     _record_run_sidecar(
         repo, case_id, getattr(args, "task_id", None) or "",
-        script_path.name, result.returncode, result.stdout, result.stderr,
+        script_path.name, exit_code, stdout, stderr,
         case_ids=declared_ids,
     )
 
-    if result.returncode != 0:
-        raise SystemExit(result.returncode)
+    if exit_code != 0:
+        raise SystemExit(exit_code)
 
 
 def run_e2e(args: argparse.Namespace) -> None:
@@ -6847,13 +6969,6 @@ def run_e2e(args: argparse.Namespace) -> None:
 
     import subprocess as sp
     print(f"[run-e2e] {' '.join(cmd)} (cwd={pw_dir})")
-    result = sp.run(cmd, cwd=str(pw_dir), env=env_os,
-                    capture_output=True, encoding="utf-8", errors="replace",
-                    timeout=getattr(args, "timeout", 180))
-    if result.stdout:
-        print(result.stdout)
-    if result.stderr:
-        print(result.stderr, file=sys.stderr)
 
     explicit_case_id = getattr(args, "case_id", None)
     stem = spec.name
@@ -6862,13 +6977,33 @@ def run_e2e(args: argparse.Namespace) -> None:
             stem = stem[: -len(suffix)]
             break
     case_id = explicit_case_id.strip() if explicit_case_id else _derive_case_id(stem)
+
+    timeout = getattr(args, "timeout", 180)
+    try:
+        result = sp.run(cmd, cwd=str(pw_dir), env=env_os,
+                        capture_output=True, encoding="utf-8", errors="replace",
+                        timeout=timeout)
+        exit_code, stdout, stderr = result.returncode, result.stdout, result.stderr
+    except sp.TimeoutExpired as exc:
+        # 与 run-with-env 对称：超时同样要落 log + sidecar，否则聚合层看不到这次执行。
+        exit_code = TIMEOUT_EXIT_CODE
+        stdout = _timeout_stream(exc.stdout)
+        stderr = _timeout_stream(exc.stderr)
+        timeout_note = f"[run-e2e] 超过 {timeout}s 未结束，进程已被终止（exit_code={TIMEOUT_EXIT_CODE}）"
+        stderr = f"{stderr}\n{timeout_note}".strip()
+
+    if stdout:
+        print(stdout)
+    if stderr:
+        print(stderr, file=sys.stderr)
+
     _record_run_sidecar(
         repo, case_id, getattr(args, "task_id", None) or "",
-        spec.name, result.returncode, result.stdout, result.stderr,
+        spec.name, exit_code, stdout, stderr,
     )
 
-    if result.returncode != 0:
-        raise SystemExit(result.returncode)
+    if exit_code != 0:
+        raise SystemExit(exit_code)
 
 
 def default_skills_dir(target: str) -> Path:
@@ -6899,6 +7034,14 @@ def _remove_install_target(path: Path) -> None:
         os.rmdir(path)
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    """跨平台判断两个路径是否指向同一位置（Windows 大小写不敏感）。"""
+    try:
+        return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
+    except OSError:
+        return False
+
+
 def _install_skills_from(source_root: Path, destination_root: Path, *, force: bool) -> list[str]:
     """把 source_root 下的 8 个 skill 目录覆盖安装到 destination_root，返回已安装目录名。"""
     destination_root.mkdir(parents=True, exist_ok=True)
@@ -6909,6 +7052,14 @@ def _install_skills_from(source_root: Path, destination_root: Path, *, force: bo
         dst = destination_root / skill_dir
         if not src.exists():
             continue
+        # 自毁保护：在已安装副本里执行 install-skill --force 时 src 与 dst 是同一目录，
+        # 旧实现先 rmtree(src) 再 copytree(src, dst)——源已经被自己删掉，复制必然失败，
+        # 一次「升级安装」就把现有安装清空。
+        if _same_path(src, dst):
+            raise QaAgentError(
+                f"安装源与目标相同，拒绝覆盖自身：{src}。"
+                "请在源码仓库里执行，或用 --path 指定另一个 skills 目录"
+            )
         if dst.exists() or dst.is_symlink():
             if not force:
                 raise QaAgentError(f"Destination exists, rerun with --force: {dst}")
@@ -8749,11 +8900,30 @@ def _b(text: str, cls: str = "") -> str:
 
 # === 项目增强函数 (from project) ===
 def _compute_hash_of_paths(paths: list[Path]) -> str:
+    """对输入产物计算内容指纹。
+
+    历史缺陷：只用 `name + mtime`。同名文件换了目录、或者内容改了但 mtime 精度/
+    保留策略没变（解压、checkout、容器拷贝都会重置 mtime）时指纹不变，
+    「源指纹」也就失去了证明「报告基于哪份数据」的意义。
+    现在按完整路径 + 文件内容 hash；读不到内容（缺失/无权限）时才退回 mtime。
+    """
     h = hashlib.sha256()
     for p in sorted(paths):
-        if p.exists():
-            h.update(p.name.encode())
+        h.update(str(p).encode("utf-8", "replace"))
+        if not p.exists():
+            continue
+        if p.is_file():
+            try:
+                with p.open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(65536), b""):
+                        h.update(chunk)
+                continue
+            except OSError:
+                pass
+        try:
             h.update(str(p.stat().st_mtime_ns).encode())
+        except OSError:
+            pass
     return h.hexdigest()
 
 
@@ -8995,8 +9165,12 @@ _RUN_LOG_NAME_RE = re.compile(
     r"^run(?:-task-(?P<task_order>\d+))?-(?P<case_id>tc-p\d+-\d+)-(?P<slug>[a-z0-9\-]+?)-(?P<epoch>\d{10,})\.log$",
     re.IGNORECASE,
 )
+# 日志头必须同时接受 "# run" 与 "# run-with-env"。
+# 写入端 _record_run_sidecar 一直写 "# run <script>"，而回退解析器原先只认
+# "# run-with-env"——sidecar 一旦缺失（旧版本产物、被清理、被改名），日志就全部
+# 落进 unmatchedLogs，聚合结果 totalCases=0。两个头格式统一在这里兼容。
 _RUN_LOG_HEADER_RE = re.compile(
-    r"^# run-with-env\s+(?P<script>\S+)\s*\n"
+    r"^# run(?:-with-env)?\s+(?P<script>\S+)\s*\n"
     r"# executed:\s+(?P<executed_at>\S+)\s*\n"
     r"# exit_code:\s+(?P<exit_code>-?\d+)\s*$",
     re.MULTILINE,
@@ -10099,7 +10273,16 @@ def render_report(args: argparse.Namespace) -> None:
     branch = "unknown"
     try:
         import subprocess as _sp
-        branch = _sp.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(output.parent.parent.parent), text=True).strip()
+        # stderr 必须吞掉：非 git 目录下 rev-parse 会把
+        # "fatal: not a git repository" 直接打到使用者终端，看起来像渲染失败。
+        branch = _sp.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(output.parent.parent.parent),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stderr=_sp.DEVNULL,
+        ).strip() or "unknown"
     except Exception:
         pass
 
@@ -10202,8 +10385,12 @@ def render_report(args: argparse.Namespace) -> None:
     module = getattr(args, "module", None)
     run_type = getattr(args, "run_type", None)
     if module and run_type:
+        # 归档文件名同样由 --module / --run-type 拼出来，必须过与知识库同一套校验，
+        # 否则 `--module ../x` 能把副本写到 reports/ 之外。
+        safe_module = safe_name_slug(module, label="模块名")
+        safe_run_type = safe_name_slug(run_type, label="运行类型")
         ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        archive_name = f"{module}-{run_type}-{ts}.html"
+        archive_name = f"{safe_module}-{safe_run_type}-{ts}.html"
         archive_path = output.parent / archive_name
         archive_path.write_text(html_doc, encoding="utf-8")
         print(f"已归档副本：{archive_path}")
@@ -11635,7 +11822,9 @@ def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     if argv is None:
         argv = sys.argv[1:]
-    if "--version" in argv or "-V" in argv:
+    # 只在第一个参数是版本开关时响应。旧实现扫描整个 argv，
+    # `run-with-env --extra foo=--version` 这类合法取值会被当成版本请求，直接打印版本号退出。
+    if argv and argv[0] in ("--version", "-V"):
         print(SKILL_VERSION)
         return 0
     parser = build_parser()
@@ -11649,6 +11838,16 @@ def main(argv: list[str] | None = None) -> int:
     except QaAgentError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
+    except subprocess.TimeoutExpired as exc:
+        print(f"错误：命令执行超时（{exc.timeout}s）：{exc.cmd}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        # 旧实现只捕 QaAgentError，权限不足/文件被占用等会裸抛 traceback。
+        print(f"错误：文件或系统操作失败：{exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("已中断", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

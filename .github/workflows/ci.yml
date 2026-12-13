@@ -25,6 +25,15 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         # 3.9 是最低支持版本，3.12 是原基准；3.13/3.14 为新增验证（均已本地全量通过）。
         python: ["3.9", "3.12", "3.13", "3.14"]
+        # ubuntu-latest 已滚动到 24.04+（26.04）的工具缓存，不再提供 3.9 的预编译包，
+        # setup-python 直接报 "The version '3.9' ... was not found"。
+        # 最低版本单独落到 ubuntu-22.04 上验证，其余组合保持 latest。
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+        include:
+          - os: ubuntu-22.04
+            python: "3.9"
     defaults:
       run:
         working-directory: skills/quality-assurance-agent

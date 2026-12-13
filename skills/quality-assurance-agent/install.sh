@@ -23,7 +23,11 @@ target="claude-code"
 while [ $# -gt 0 ]; do
   case "$1" in
     --skills-path)
-      skills_path=${2:-}
+      if [ $# -lt 2 ]; then
+        echo "--skills-path requires a value" >&2
+        exit 1
+      fi
+      skills_path=$2
       shift 2
       ;;
     --force)
@@ -31,7 +35,11 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --target)
-      target=${2:-claude-code}
+      if [ $# -lt 2 ]; then
+        echo "--target requires a value" >&2
+        exit 1
+      fi
+      target=$2
       # 旧名 claude 归一为 claude-code
       case "$target" in
         claude) target="claude-code" ;;
@@ -66,16 +74,18 @@ EOF
   esac
 done
 
-install_args="$cli install-skill --target $target"
+# 用位置参数数组传参：旧实现把参数拼进一个字符串再不加引号展开，
+# 路径里带空格（/Users/me/My Skills、C:/Program Files/...）会被拆成多个参数，
+# 安装直接失败或装到错误的位置。
+set -- install-skill --target "$target"
 if [ -n "$skills_path" ]; then
-  install_args="$install_args --path $skills_path"
+  set -- "$@" --path "$skills_path"
 fi
 if [ -n "$force" ]; then
-  install_args="$install_args $force"
+  set -- "$@" "$force"
 fi
 
-# shellcheck disable=SC2086
-"$python_bin" $install_args
+"$python_bin" "$cli" "$@"
 
 if [ -n "$skills_path" ]; then
   destination_root="$skills_path"

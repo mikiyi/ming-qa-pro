@@ -63,7 +63,7 @@ def test_removes_windows_junction_without_touching_target(tmp_path):
 
     made = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(junction), str(real)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if made.returncode != 0 or not junction.exists():
         pytest.skip(f"无法创建 junction：{made.stdout or made.stderr}")

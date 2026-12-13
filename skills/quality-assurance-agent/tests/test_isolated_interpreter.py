@@ -42,6 +42,7 @@ def test_qa_core_importable_without_script_dir_on_path(tmp_path):
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         errors="replace",
         env=dict(os.environ, PYTHONIOENCODING="utf-8"),
     )
@@ -56,6 +57,7 @@ def test_doctor_does_not_crash_on_isolated_interpreter(tmp_path):
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         errors="replace",
         env=dict(os.environ, PYTHONIOENCODING="utf-8"),
         timeout=120,

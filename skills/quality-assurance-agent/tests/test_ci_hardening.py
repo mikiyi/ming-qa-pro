@@ -57,3 +57,18 @@ def test_ruff_and_coverage_are_wired():
     assert "--cov=scripts" in text
     # 覆盖率只采集、不设阈值（避免把尚未稳定的数字变成阻断项）
     assert "--cov-fail-under" not in text
+
+
+def test_python39_is_not_scheduled_on_rolling_ubuntu():
+    """ubuntu-latest 已滚到 24.04+（26.04）的工具缓存，不再提供 3.9。
+
+    setup-python 会直接失败并报 "The version '3.9' ... was not found"，
+    matrix 里必须把最低版本单独落到 ubuntu-22.04 上。
+    """
+    text = _text()
+    assert re.search(
+        r"exclude:\s*\n\s*-\s*os:\s*ubuntu-latest\s*\n\s*python:\s*[\"']3\.9[\"']", text
+    ), "缺少 exclude：3.9 仍被安排在 ubuntu-latest"
+    assert re.search(
+        r"include:\s*\n\s*-\s*os:\s*ubuntu-22\.04\s*\n\s*python:\s*[\"']3\.9[\"']", text
+    ), "缺少 include：3.9 没有落到 ubuntu-22.04"

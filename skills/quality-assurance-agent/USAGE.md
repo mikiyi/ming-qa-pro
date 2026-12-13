@@ -209,7 +209,12 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" run-with-env --repo . --script tests/
 python "$QA_AGENT_DIR/scripts/qa_agent.py" run-with-env --repo . --script tests/api/order/tc-p0-001.sh --dry-run   # 仅打印命令不执行
 ```
 
-日志自动写入 `.qa-agent/runs/run-<script-name>-<timestamp>.log`。
+日志自动写入 `.qa-agent/runs/run-<case-id>-<slug>-<毫秒时间戳>.log`，并在同目录写一份
+`run-*.meta.json` sidecar（聚合的唯一事实源）。时间戳精确到毫秒，同一秒内连续执行
+两次不会互相覆盖。
+
+超时由 `--timeout`（默认 120 秒）控制：超时后子进程被终止，按 `exit_code=124`
+写入日志与 sidecar 并以 124 退出，不会只留一段 traceback。
 
 ### atomic-commit：repair 动作路径白名单/黑名单
 
@@ -232,6 +237,10 @@ repair:
 ```bash
 python "$QA_AGENT_DIR/scripts/qa_agent.py" manifest --repo .   # 查看当前 manifest（产物路径、阶段状态）
 ```
+
+`manifest.json` 的读-改-写通过 `manifest.lock` 串行化，多个阶段并发更新不会互相覆盖；
+持锁进程崩溃留下的锁超过 30 秒会被自动回收。文件损坏（或带 BOM）时会直接报错，
+不会把已有阶段状态重置成空。
 
 manifest.json 结构：
 
