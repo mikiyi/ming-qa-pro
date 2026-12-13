@@ -78,3 +78,28 @@ def test_json_syntax_error_is_reported(qa, tmp_path):
         qa.load_config(config)
 
     assert "语法错误" in str(excinfo.value)
+
+
+def test_json_array_root_is_rejected(qa, tmp_path):
+    """配置根必须是 mapping；数组到下游会 AttributeError 裸栈。"""
+    config = tmp_path / "list.json"
+    config.write_text("[1, 2]", encoding="utf-8")
+
+    with pytest.raises(qa.QaAgentError) as excinfo:
+        qa.load_config(config)
+
+    assert "必须是 mapping" in str(excinfo.value)
+
+
+def test_yaml_non_mapping_root_is_rejected(qa, tmp_path, monkeypatch):
+    """pyyaml 返回列表/字符串时同样要报错，而不是原样往下传。"""
+    module = _fake_yaml(monkeypatch)
+    module.safe_load = lambda text: ["a", "b"]  # type: ignore[attr-defined]
+
+    config = tmp_path / "list.yaml"
+    config.write_text("- a\n- b\n", encoding="utf-8")
+
+    with pytest.raises(qa.QaAgentError) as excinfo:
+        qa.load_config(config)
+
+    assert "必须是 mapping" in str(excinfo.value)

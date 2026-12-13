@@ -261,8 +261,10 @@ manifest.json 结构：
 
 manifest 现在覆盖用例确认（`promote-cases`）、执行循环（`run-loop`）、结果回写（`update-results`）、代码评审（`assert-code-review`）四个阶段，中断后可以直接读 manifest 判断跑到了哪一步、要不要继续跑循环（看 `loopIteration`/`loopStatus`/`maxRepairLoops`）。
 
-`loopStatus` 取值：`passed` / `failed` / `skipped`。所有 gate 都没配命令时落到
-`skipped`（不算通过，进程非零退出），避免「零命令」被下游读成已验收。
+`loopStatus` 取值：`passed` / `failed` / `skipped` / `partial`。所有 gate 都没配命令时落到
+`skipped`（不算通过，进程非零退出）；显式 `--gates` 点名的 gate 中有的没配命令时落到
+`partial`（同样非零退出），并在 `gateCoverage.skipped` 列出缺口。默认 gate 列表允许只配置
+一部分，不视为缺口。
 
 下游 AI skill 中只需 `Read .qa-agent/current/manifest.json` 即可获取上游所有产物路径，无需从自然语言参数中重新描述。
 
@@ -295,7 +297,7 @@ sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2))
 “ | python "$QA_AGENT_DIR/scripts/qa_agent.py" safe-write-json .qa-agent/current/your-file.json --from-stdin
 ```
 
-`safe-write-json` 会在写文件后立即做 JSON 合法性校验 + U+FFFD 扫描，确保写入内容无编码损坏。优先使用 `--from-stdin`（管道输入），备选 `--json-string`。
+`safe-write-json` 在落盘前做 JSON 合法性校验 + U+FFFD 扫描，任一项不通过就**不覆盖目标文件**；通过后走临时文件 + 原子替换。优先使用 `--from-stdin`（管道输入），备选 `--json-string`。
 
 **验证命令**：
 

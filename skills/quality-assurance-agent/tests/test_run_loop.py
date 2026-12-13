@@ -103,3 +103,35 @@ def test_failing_gate_marks_failed(tmp_path):
     assert data["iterations"][0]["failedGate"] == "unit"
     assert data["iterations"][0]["repairRequired"] is True
     assert proc.returncode != 0
+
+
+def test_explicit_gate_without_commands_is_partial(tmp_path):
+    """显式 --gates 点名了 api 却没配命令：不能静默按 passed 收工。"""
+    config = _write_config(tmp_path, {"unit": ["echo ok"]})
+    output = tmp_path / "runs" / "partial.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    proc = subprocess.run(
+        [
+            sys.executable, str(QA), "run-loop", "--repo", str(tmp_path),
+            "--config", str(config), "--gates", "unit,api", "--output", str(output),
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    data = json.loads(output.read_text("utf-8"))
+
+    assert data["status"] == "partial", data
+    assert data["iterations"][0]["status"] == "partial"
+    assert data["gateCoverage"]["skipped"] == ["api"]
+    assert "api" in data["reason"]
+    assert proc.returncode != 0
+
+
+def test_default_gates_allow_partial_configuration(tmp_path):
+    """默认 gate 列表允许只配置一部分，仍判 passed（不误伤常规用法）。"""
+    proc, data = _run_loop(tmp_path, _write_config(tmp_path, {"unit": ["echo ok"]}))
+
+    assert data is not None, proc.stderr
+    assert data["status"] == "passed"
+    assert data["gateCoverage"]["skipped"] == ["api", "integration", "e2e", "review"]
+    assert proc.returncode == 0

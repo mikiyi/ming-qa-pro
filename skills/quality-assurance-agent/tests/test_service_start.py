@@ -61,3 +61,27 @@ def test_log_handle_closed_when_spawn_raises(qa, tmp_path, monkeypatch):
     assert result["ok"] is False
     assert "启动失败" in result["detail"]
     assert captured["stdout"].closed is True
+
+
+def test_dead_process_fails_fast(qa, tmp_path, monkeypatch):
+    """启动命令秒退时不能空等满 --start-timeout。"""
+    import time
+
+    monkeypatch.setattr(qa, "probe_http_url", lambda *a, **k: {"ok": False})
+    monkeypatch.setattr(qa, "_port_listening", lambda *a, **k: None)
+
+    class DeadProc:
+        returncode = 3
+
+        def poll(self):
+            return 3
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: DeadProc())
+
+    started = time.time()
+    result = qa._auto_start_one(_target(), _services(), tmp_path, 30, False)
+    elapsed = time.time() - started
+
+    assert result["ok"] is False
+    assert "进程已退出" in result["detail"]
+    assert elapsed < 5, f"应快速失败，实际等待 {elapsed:.1f}s"

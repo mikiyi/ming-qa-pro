@@ -313,15 +313,36 @@ def utc_now() -> str:
 
 
 def read_json(path: Path) -> Any:
-    with path.open("r", encoding="utf-8") as handle:
-        return json.load(handle)
+    """读取 JSON；文件缺失/权限不足/内容损坏统一转成 QaAgentError。"""
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except OSError as exc:
+        raise QaAgentError(f"读取 JSON 失败: {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise QaAgentError(f"JSON 内容损坏: {path}: {exc}") from exc
 
 
 def write_json(path: Path, data: Any) -> None:
+    """原子写入 JSON：先写同目录临时文件，再 os.replace 替换。
+
+    直接 `open("w")` 写到一半崩溃会留下截断的 JSON，下游读取时整份产物报废。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    tmp_name = ""
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(payload)
+        os.replace(tmp_name, path)
+    except OSError:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
 
 
 # ── 项目经验记忆（knowledge） ─────────────────────────────
@@ -485,17 +506,17 @@ def update_manifest(repo: Path, *, stage: str | None = None,
 
 
 def safe_write_json(path: Path, content: str) -> dict[str, Any]:
-    """写入 JSON 字符串 → 校验合法性 → 检查编码 → 返回校验结果。
+    """校验 JSON 合法性与编码后，再原子写入目标文件。
 
-    用于规避 AI Write/Edit 工具在 Windows 上写中文 JSON 时偶发 U+FFFD
-    编码损坏的问题。调用方应通过 Python 脚本而非 AI 工具写文件内容。
+    历史缺陷：先 `path.write_text(content)` 再校验，校验失败只是返回错误，
+    磁盘上的旧文件已经被坏内容覆盖——「安全写入」反而成了数据丢失入口。
+    现在先校验、再写临时文件、最后 `os.replace` 原子替换；任何一步失败都
+    不动原文件。
     """
     result: dict[str, Any] = {"path": str(path), "ok": False, "mojibake": [], "json_valid": False}
     # 防御性清理：移除孤立代理字符（stdin 管道中可能残留）
     content = content.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    # 校验 JSON 合法性
+    # 校验 JSON 合法性（写盘之前）
     try:
         data = json.loads(content)
         result["json_valid"] = True
@@ -503,7 +524,7 @@ def safe_write_json(path: Path, content: str) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         result["error"] = f"JSON 解析失败: {exc}"
         return result
-    # 校验编码
+    # 校验编码（写盘之前）
     mojibake: list[dict[str, Any]] = []
     for idx, ch in enumerate(content):
         if ch == "\ufffd":
@@ -515,8 +536,23 @@ def safe_write_json(path: Path, content: str) -> dict[str, Any]:
     result["mojibake"] = mojibake
     if mojibake:
         result["error"] = f"发现 {len(mojibake)} 处 U+FFFD 替换字符"
-    else:
-        result["ok"] = True
+        return result
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = ""
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        os.replace(tmp_name, path)
+    except OSError as exc:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        result["error"] = f"写入失败: {exc}"
+        return result
+    result["ok"] = True
     return result
 
 
@@ -4172,6 +4208,19 @@ def assert_script_implementation(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def _task_is_implemented(task: dict[str, Any]) -> bool:
+    """task 的实现状态是否已进入终态。
+
+    pending / not-started / 空值等都属于「计划里还没建」，不能算实现；
+    未知状态同样按未实现处理（宁可判未完成，也不把未知当已实现）。
+    """
+    status = normalize_task_status(task.get("implementationStatus"))
+    return not (
+        status in SPEC_TASK_UNIMPLEMENTED_STATUS
+        or status not in SPEC_TASK_TERMINAL_IMPLEMENTATION_STATUS
+    )
+
+
 def assert_completion_data(
     cases_data: dict[str, Any],
     spec_tasks_data: dict[str, Any],
@@ -4293,7 +4342,9 @@ def assert_completion_data(
         # 用例层 verified 闸门：至少一个 task 真实执行通过（passed + 有执行证据），否则该用例业务未被验证。
         # 全部 blocked / 未实现 / 未执行 = 未验证，门禁必须 fail，不允许 complete_with_allowed_gaps。
         verified = any(
-            normalize_task_status(t.get("executionStatus")) == "passed" and has_meaningful_evidence(t)
+            normalize_task_status(t.get("executionStatus")) == "passed"
+            and has_meaningful_evidence(t)
+            and _task_is_implemented(t)
             for t in case_tasks
         )
         if not verified:
@@ -4344,10 +4395,18 @@ def assert_completion_data(
         if case_id not in cases_by_id:
             findings.append({"type": "task-without-confirmed-case", "severity": "fail", **status_pair})
 
-        implemented = not (
-            implementation_status in SPEC_TASK_UNIMPLEMENTED_STATUS
-            or implementation_status not in SPEC_TASK_TERMINAL_IMPLEMENTATION_STATUS
-        )
+        implemented = _task_is_implemented(task)
+        # 「没实现」与「执行通过/失败」互斥：两个字段同时出现说明状态是伪造或陈旧的。
+        # 历史缺陷：只把 task-not-implemented 降为 warn，用例层 verified 又只看
+        # executionStatus，于是 implementationStatus=pending + executionStatus=passed
+        # 会被当成真实验证，completion 照样 complete。这里必须判 fail。
+        if not implemented and execution_status in {"passed", "failed"}:
+            findings.append({
+                "type": "execution-without-implementation",
+                "severity": "fail",
+                "message": "task 声明未实现，却记录了执行结果；请先实现，或清除伪造/陈旧的执行状态",
+                **status_pair,
+            })
         if not implemented:
             counters["unimplemented"] += 1
             # 「计划没建完」不是「业务没验证」。这套 task 是按测试金字塔自动展开的，
@@ -5334,6 +5393,17 @@ def review_cases(args: argparse.Namespace) -> None:
     print(f"已写入多模型评审：{Path(args.output).resolve()}")
 
 
+def _ensure_config_mapping(data: Any, path: Path) -> dict[str, Any]:
+    """配置根节点必须是映射；数组/字符串会让下游 .get() 抛 AttributeError。"""
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise QaAgentError(
+            f"配置文件根节点必须是 mapping，实际是 {type(data).__name__}: {path}"
+        )
+    return data
+
+
 def load_config(path: Path) -> dict[str, Any]:
     """加载配置文件（JSON 或 YAML）。
 
@@ -5347,24 +5417,78 @@ def load_config(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8", errors="replace")
     if path.suffix.lower() == ".json":
         try:
-            return json.loads(text)
+            data = json.loads(text)
         except json.JSONDecodeError as exc:
             raise QaAgentError(f"配置文件 JSON 语法错误: {path}: {exc}") from exc
+        return _ensure_config_mapping(data, path)
     try:
         import yaml  # type: ignore
     except ImportError:
         # 运行时零第三方依赖：没装 pyyaml 时用子集解析器，这是预期路径
-        return parse_simple_yaml(text)
+        return _ensure_config_mapping(parse_simple_yaml(text), path)
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:  # type: ignore[attr-defined]
         raise QaAgentError(f"配置文件 YAML 语法错误: {path}: {exc}") from exc
-    return data or {}
+    return _ensure_config_mapping(data, path)
 
 
 def _is_quoted(value: str) -> bool:
     """YAML 标量是否被成对引号包裹（单引号、双引号都算）。"""
     return len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}
+
+
+def _strip_yaml_comment(text: str) -> str:
+    """去掉 YAML 行尾注释。
+
+    只有「引号外、且 # 前是空白」的 # 才是注释（YAML 规则）：
+    `url: http://x/#anchor` 与 `- echo "#not-comment"` 都必须保留。
+    """
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if quote == "'" and ch == "'" and i + 1 < len(text) and text[i + 1] == "'":
+                i += 2  # YAML 单引号里 '' 表示字面单引号
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in {"'", '"'}:
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t"):
+            return text[:i].rstrip()
+        i += 1
+    return text
+
+
+def _split_flow_items(text: str) -> list[str]:
+    """按逗号拆分 flow 列表内容，忽略引号内的逗号。"""
+    items: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    for ch in text:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            buf.append(ch)
+        elif ch == ",":
+            items.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    if "".join(buf).strip():
+        items.append("".join(buf).strip())
+    return items
+
+
+# `key: value` 的块映射判定：冒号后必须是空白或行尾。
+# 不能用「含冒号就是映射」——`http://host:8080` 会被误拆成 {http: "//host:8080"}。
+_BLOCK_MAPPING_RE = re.compile(r"^[^:#]+?:(?:\s|$)")
 
 
 def parse_scalar(value: str) -> Any:
@@ -5382,6 +5506,9 @@ def parse_scalar(value: str) -> Any:
     # 下游 config.get("commands", {}).get(...) 于是抛 AttributeError。
     if value == "{}":
         return {}
+    if value.startswith("[") and value.endswith("]"):
+        inner = value[1:-1].strip()
+        return [parse_scalar(item) for item in _split_flow_items(inner)] if inner else []
     if value in {"true", "false"}:
         return value == "true"
     if _is_quoted(value):
@@ -5401,10 +5528,16 @@ def parse_scalar(value: str) -> Any:
 def parse_simple_yaml(text: str) -> dict[str, Any]:
     lines = []
     for raw in text.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # 行尾注释必须先剥离：否则 `unit: ["x"]  # 注释` 会整段变成字符串，
+        # `- "cmd"  # 注释` 会把注释当成命令参数的一部分。
+        stripped = _strip_yaml_comment(stripped)
+        if not stripped:
             continue
         indent = len(raw) - len(raw.lstrip(" "))
-        lines.append((indent, raw.strip()))
+        lines.append((indent, stripped))
 
     def parse_block(index: int, indent: int) -> tuple[Any, int]:
         is_list = index < len(lines) and lines[index][0] == indent and lines[index][1].startswith("- ")
@@ -5423,7 +5556,7 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
                 if not item:
                     child, index = parse_block(index + 1, next_indent(index + 1, indent))
                     container.append(child)
-                elif ":" in item and not _is_quoted(item):
+                elif _BLOCK_MAPPING_RE.match(item) and not _is_quoted(item):
                     key, value = item.split(":", 1)
                     obj: dict[str, Any] = {key.strip(): parse_scalar(value)}
                     index += 1
@@ -6303,6 +6436,11 @@ def run_loop(args: argparse.Namespace) -> None:
             failed_gate = gate
             break
     iteration["finishedAt"] = utc_now()
+    skipped_gates = [g["gate"] for g in iteration["gates"] if g["status"] == "skipped"]
+    harness["gateCoverage"] = {
+        "requested": [g["gate"] for g in iteration["gates"]],
+        "skipped": skipped_gates,
+    }
     if failed_gate:
         iteration["status"] = "failed"
         iteration["failedGate"] = failed_gate
@@ -6314,6 +6452,14 @@ def run_loop(args: argparse.Namespace) -> None:
         iteration["status"] = "skipped"
         final_status = "skipped"
         harness["reason"] = "no commands configured for any gate"
+    elif bool(getattr(args, "gates", "")) and skipped_gates:
+        # 使用者显式点名了 gate，其中却没配命令：不能把「没跑」算成「通过」。
+        # 默认 gate 列表（unit/api/integration/e2e/review）允许部分未配置，
+        # 只有显式 --gates 时才把缺失视为覆盖缺口。
+        iteration["status"] = "partial"
+        iteration["skippedGates"] = skipped_gates
+        final_status = "partial"
+        harness["reason"] = f"显式请求的门禁未配置命令：{', '.join(skipped_gates)}"
     else:
         iteration["status"] = "passed"
         final_status = "passed"
@@ -6328,6 +6474,9 @@ def run_loop(args: argparse.Namespace) -> None:
     if final_status == "skipped":
         print("未执行任何门禁命令：配置里没有可运行的 commands，本次运行不算通过。")
         print("先补 commands（例如 unit: [\"mvn -q test\"]）再重跑。")
+    elif final_status == "partial":
+        print(f"部分门禁未执行：{', '.join(skipped_gates)} 未配置命令，本次运行不算通过。")
+        print("补上对应 commands，或从 --gates 中移除这些 gate 再重跑。")
     print(f"已写入循环执行结果：{output_path}（{harness['status']}）")
     update_manifest(
         repo,
@@ -7931,11 +8080,33 @@ def _port_listening(port: int, *, platform: str | None = None) -> int | None:
         except Exception:
             pass
         return None
+    # POSIX：必须限定 LISTEN 状态。`lsof -ti :port` 会匹配任意状态的连接
+    # （包括正在访问该端口的客户端），照此 kill 会误杀无关进程。
     try:
-        out = subprocess.check_output(["lsof", "-ti", f":{port}"], text=True, timeout=5)
-        return int(out.strip().splitlines()[0]) if out.strip() else None
-    except Exception:
+        out = subprocess.check_output(
+            ["lsof", f"-tiTCP:{port}", "-sTCP:LISTEN"], text=True, timeout=5
+        )
+        if out.strip():
+            return int(out.strip().splitlines()[0])
         return None
+    except Exception:
+        pass
+    # 精简镜像常没有 lsof，用 ss 兜底；仍然只认 LISTEN 套接字。
+    try:
+        out = subprocess.check_output(["ss", "-ltnp"], text=True, timeout=5, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            local = parts[3]
+            if ":" not in local or local.rsplit(":", 1)[1] != str(port):
+                continue
+            match = re.search(r"pid=(\d+)", line)
+            if match:
+                return int(match.group(1))
+    except Exception:
+        pass
+    return None
 
 
 def _confirm_kill(port: int, pid: int, *, interactive: bool | None = None, confirm=None) -> bool:
@@ -8046,6 +8217,7 @@ def _auto_start_one(
     print(f"  [doctor] 启动 {name}: {_redact_cmd(effective_cmd)}")
     print(f"  [doctor] 日志: {log_file}")
     log_handle = None
+    proc = None
     try:
         # Windows: 显式修正 TMP/TEMP 环境变量，避免 Git Bash 下 java.io.tmpdir=C:\Windows 导致 maven argfile 写入失败
         spawn_env = None
@@ -8062,17 +8234,17 @@ def _auto_start_one(
             # 显式持有句柄并在 Popen 返回后立即关闭：子进程已继承自己的副本，
             # 原来把 open() 内联在调用里，句柄直到解释器退出才释放（Windows 上文件长期被锁）。
             log_handle = open(str(log_file), "w", encoding="utf-8", errors="replace")
-            subprocess.Popen(platform_cmd, cwd=work_dir, shell=True,
+            proc = subprocess.Popen(platform_cmd, cwd=work_dir, shell=True,
                              stdout=log_handle, stderr=subprocess.STDOUT,
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
         elif os.name == "nt" and _is_maven_cmd(start_cmd):
             # Windows + Maven: 通过 cmd.exe /c + 修正 TMP 环境 启动
             cmd_line = f"cmd.exe /c {start_cmd} > \"{log_file}\" 2>&1"
-            subprocess.Popen(cmd_line, cwd=work_dir, shell=True, env=spawn_env,
+            proc = subprocess.Popen(cmd_line, cwd=work_dir, shell=True, env=spawn_env,
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         else:
             log_handle = open(str(log_file), "w", encoding="utf-8", errors="replace")
-            subprocess.Popen(start_cmd, cwd=work_dir, shell=True, env=spawn_env,
+            proc = subprocess.Popen(start_cmd, cwd=work_dir, shell=True, env=spawn_env,
                              stdout=log_handle, stderr=subprocess.STDOUT,
                              **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}))
     except Exception as exc:
@@ -8086,6 +8258,19 @@ def _auto_start_one(
     last_print = 0
     last_log_pos = 0
     while time.time() - started < timeout:
+        # 启动命令写错时进程会立即退出：不能空等整个 --start-timeout 才报超时。
+        if proc is not None and proc.poll() is not None:
+            tail = ""
+            if log_file.exists():
+                try:
+                    tail = log_file.read_text(encoding="utf-8", errors="replace")[-500:].strip()
+                except OSError:
+                    tail = ""
+            return {
+                "ok": False,
+                "detail": f"进程已退出（exit={proc.returncode}），请检查日志 {log_file}" + (f"；末尾输出：{tail}" if tail else ""),
+                "started": False,
+            }
         # 实时打印日志新增内容，让用户看到服务启动进度
         if log_file.exists():
             try:
@@ -11237,7 +11422,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("run-loop", help="run configured gates as a loop harness")
     p.add_argument("--repo", default=".")
     p.add_argument("--config", default=".qa-agent/config/qa-agent.config.yaml")
-    p.add_argument("--gates", default="unit,api,integration,e2e,review")
+    # 默认 None：run_loop 内部回落到完整 gate 列表；显式传 --gates 时才把
+    # 「点名却没配命令」视为覆盖缺口，避免常规用法被误判 partial。
+    p.add_argument("--gates", default=None, help="逗号分隔的 gate 列表；默认 unit,api,integration,e2e,review")
     p.add_argument("--output", default=".qa-agent/runs/latest-run.json")
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--continue-on-failure", action="store_true")

@@ -85,3 +85,51 @@ def test_kill_command_is_printed(qa, monkeypatch, capsys):
     assert "执行终止命令" in out
     assert "4488" in out
     assert calls and str(4488) in calls[0]
+
+
+def test_posix_lsof_only_matches_listen_sockets(qa, monkeypatch):
+    """lsof 必须限定 -sTCP:LISTEN，否则会把客户端连接当成服务进程。"""
+    import subprocess
+
+    calls = []
+
+    def fake_check_output(cmd, **_kwargs):
+        calls.append(cmd)
+        return "4242\n"
+
+    monkeypatch.setattr(subprocess, "check_output", fake_check_output)
+
+    assert qa._port_listening(8080, platform="posix") == 4242
+    assert calls[0] == ["lsof", "-tiTCP:8080", "-sTCP:LISTEN"]
+
+
+def test_posix_falls_back_to_ss_when_lsof_missing(qa, monkeypatch):
+    """精简镜像没有 lsof：用 ss 兜底，且端口要精确匹配。"""
+    import subprocess
+
+    ss_output = "\n".join([
+        "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process",
+        'LISTEN 0 511 0.0.0.0:80801 0.0.0.0:* users:(("x",pid=999,fd=1))',
+        'LISTEN 0 511 0.0.0.0:8080 0.0.0.0:* users:(("node",pid=777,fd=20))',
+    ])
+
+    def fake_check_output(cmd, **_kwargs):
+        if cmd[0] == "lsof":
+            raise FileNotFoundError("lsof")
+        return ss_output
+
+    monkeypatch.setattr(subprocess, "check_output", fake_check_output)
+
+    assert qa._port_listening(8080, platform="posix") == 777
+
+
+def test_posix_returns_none_when_no_tool_available(qa, monkeypatch):
+    """两个工具都不可用时返回 None，由调用方按「未知」处理。"""
+    import subprocess
+
+    def fake_check_output(_cmd, **_kwargs):
+        raise FileNotFoundError("missing")
+
+    monkeypatch.setattr(subprocess, "check_output", fake_check_output)
+
+    assert qa._port_listening(8080, platform="posix") is None
