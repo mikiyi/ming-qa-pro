@@ -56,9 +56,9 @@ claude plugin validate .                      # 插件清单校验
 ### 4. 打标签与发布
 
 ```bash
-git tag v2.9.4
+git tag v2.0.0
 git push origin main --tags
-gh release create v2.9.4 --generate-notes
+gh release create v2.0.0 --generate-notes
 ```
 
 ### 5. 验证安装渠道

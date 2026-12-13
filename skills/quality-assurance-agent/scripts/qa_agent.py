@@ -39,7 +39,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 ROOT = _SCRIPT_DIR.parent
 ASSETS = ROOT / "assets"
-SKILL_VERSION = "2.9.4"
+SKILL_VERSION = "2.0.0"
 # 8 个 skill 目录（主 skill + 7 个子 skill），安装时按此清单覆盖
 SKILL_DIRS = [
     "quality-assurance-agent",
