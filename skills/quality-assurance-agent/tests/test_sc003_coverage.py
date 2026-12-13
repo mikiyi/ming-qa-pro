@@ -1,7 +1,6 @@
 """测试 SC-003 覆盖交叉校验能发现「全缺口」失真。"""
 from __future__ import annotations
 
-import pytest
 
 
 def _risks(n=3):

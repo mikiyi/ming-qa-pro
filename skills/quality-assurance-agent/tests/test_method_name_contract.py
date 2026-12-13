@@ -9,7 +9,6 @@
 数量校验只能保证「够数」，保证不了「对得上」。
 """
 
-import json
 import sys
 from pathlib import Path
 

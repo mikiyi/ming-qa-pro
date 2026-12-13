@@ -2,7 +2,6 @@
 import pytest
 from pathlib import Path
 import tempfile
-import shutil
 from qa_agent import _risk_candidate_files, git_output
 
 

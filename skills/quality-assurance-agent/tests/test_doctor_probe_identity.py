@@ -18,7 +18,6 @@ Python 文件服务器（http.server）占用：
      没有把它传下去，doctor 只能探 baseUrl 根路径——而根路径天然 404，证明不了任何事）。
 """
 
-import functools
 import http.server
 import sys
 import threading

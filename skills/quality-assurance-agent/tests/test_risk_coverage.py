@@ -1,7 +1,6 @@
 """测试风险覆盖投影：traceability 反推 coveredByCases。"""
 from __future__ import annotations
 
-import pytest
 
 
 def test_project_risk_coverage_maps_traceability_to_risks(qa):

@@ -1,7 +1,6 @@
 """测试 run log 文件名与解析正则的一致性"""
 import re
 import time
-from pathlib import Path
 
 
 # 从 qa_agent.py 复制正则

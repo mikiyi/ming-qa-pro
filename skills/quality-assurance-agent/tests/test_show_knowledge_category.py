@@ -1,7 +1,6 @@
 """测试 show-knowledge 的 --category 过滤功能"""
 import json
 import subprocess
-from pathlib import Path
 
 
 def test_show_knowledge_category_filter(tmp_path):

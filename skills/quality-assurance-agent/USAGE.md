@@ -152,13 +152,13 @@ python "$QA_AGENT_DIR/scripts/qa_agent.py" init-project --repo . --verify-mysql-
 - `.qa-agent/profiles/`
 - `.qa-agent/risk-rules/`
 - `.qa-agent/fixtures/`
-- `.qa-agent/reports/`（验收报告需要留痕、可追溯，纳入 Git 跟踪）
 
 运行态（Git 忽略）：
 
 - `.qa-agent/local/`
 - `.qa-agent/current/`
 - `.qa-agent/runs/`
+- `.qa-agent/reports/`（默认忽略；报告含执行日志/内网地址，需要留痕时用 `init-project --track-reports` 显式纳入跟踪）
 - `.qa-agent/archive/`
 - `.qa-agent/cache/`
 - `.qa-agent/tmp/`

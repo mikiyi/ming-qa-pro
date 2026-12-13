@@ -237,10 +237,10 @@ json，原始 manifest 只列路径——判断「上一轮走到哪、缺什么
 
 ### 产物目录约定
 
-- **长期保留（提交版本库）**：`.qa-agent/config/`、`.qa-agent/cases/`、`.qa-agent/profiles/`、`.qa-agent/risk-rules/`、`.qa-agent/fixtures/`（脱敏后）、`.qa-agent/reports/`（验收报告需要留痕、可追溯）。
+- **长期保留（提交版本库）**：`.qa-agent/config/`、`.qa-agent/cases/`、`.qa-agent/profiles/`、`.qa-agent/risk-rules/`、`.qa-agent/fixtures/`（脱敏后）。
 - **当前运行产物**：`.qa-agent/current/`（context、risk-analysis、test-cases、spec-tasks、completion-check、code-review、readiness-check）。
 - **执行证据**：`.qa-agent/runs/`。
-- **报告**：`.qa-agent/reports/`（已纳入 Git 跟踪，见上）。
+- **报告**：`.qa-agent/reports/`（默认忽略；报告含执行日志与内网地址，需要跨提交留痕时用 `init-project --track-reports` 显式纳入跟踪）。
 - **运行临时文件**：`.qa-agent/archive/`、`.qa-agent/cache/`、`.qa-agent/tmp/`。
 - 不在 `.qa-agent/` 根目录下直接写新文件。
 

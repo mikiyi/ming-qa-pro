@@ -22,7 +22,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 QA = SCRIPTS / "qa_agent.py"

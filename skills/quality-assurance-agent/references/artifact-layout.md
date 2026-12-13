@@ -11,12 +11,12 @@ Commit these directories when they contain sanitized project knowledge:
 - `.qa-agent/profiles/`: stable test-path and stack profile.
 - `.qa-agent/risk-rules/`: project-specific risk heuristics and business invariants.
 - `.qa-agent/fixtures/`: only sanitized `*.example.*` fixtures.
-- `.qa-agent/reports/`: generated HTML reports. Tracked so acceptance reports stay auditable across commits.
 
 ## Runtime Artifacts
 
 Ignore these by default:
 
+- `.qa-agent/reports/`: generated HTML reports. Ignored by default because they embed run logs and internal URLs; use `init-project --track-reports` when acceptance reports must stay auditable across commits.
 - `.qa-agent/current/`: current-run context, indexes, working cases, risk analysis, model review, spec tasks, and gate outputs.
 - `.qa-agent/runs/`: command logs, browser traces, screenshots, videos, DB checks, and raw execution evidence.
 - `.qa-agent/archive/`: optional manual QA audit snapshots.
@@ -84,8 +84,7 @@ Recommended root `.gitignore` snippet:
 !.qa-agent/risk-rules/**
 !.qa-agent/fixtures/
 !.qa-agent/fixtures/**/*.example.*
-!.qa-agent/reports/
-!.qa-agent/reports/**
 ```
 
 `init-project --root-gitignore` can append this snippet when the user wants the agent to manage it.
+Reports stay ignored by default; add `!.qa-agent/reports/` and `!.qa-agent/reports/**` (or pass `--track-reports`) only when reports should be versioned.

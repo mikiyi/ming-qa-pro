@@ -1,13 +1,14 @@
 # ming-qa
 
 端到端 QA 验收工具包：`skills/` 下 8 个 skill + 一个 Python CLI。
-运行时**零第三方依赖**（只用标准库），开发期只多一个 pytest。
+运行时**零第三方依赖**（只用标准库），开发期依赖 pytest + ruff + pytest-cov（见 `requirements-dev.txt`）。
 
 ## 常用命令
 
 ```bash
 cd skills/quality-assurance-agent
-python -m pytest tests/ -q          # 48 个测试文件；任何改动后必跑
+python -m pytest tests/ -q          # 61 个测试文件（约 300 个用例）；任何改动后必跑
+python -m ruff check scripts tests --select E9,F   # CI 同款静态检查
 
 cd ../..                             # 回仓库根
 python skills/quality-assurance-agent/scripts/qa_agent.py check-mojibake . --strict
@@ -39,7 +40,7 @@ python skills/quality-assurance-agent/scripts/qa_agent.py check-mojibake . --str
    本地自查：`python scripts/qa_agent.py check-internal-refs ../.. --strict`
    （不配词表时只查私有网段 IP）。
 
-## `qa_agent.py` 是 11000 行单文件
+## `qa_agent.py` 是约 1.1 万行单文件
 
 改动前按函数名定位，别整文件读。主要入口：
 
@@ -53,7 +54,7 @@ python skills/quality-assurance-agent/scripts/qa_agent.py check-mojibake . --str
 | 配置解析 | `load_config` · `parse_simple_yaml` / `parse_scalar` · `load_services_config` |
 | 执行与证据 | `run_cmd` · `gate_env` · `_record_run_sidecar` · `_parse_run_sidecar` |
 
-`qa_core/` 目前只有一个模块，其余逻辑全在 `qa_agent.py`。**这是已知的结构债。**
+`qa_core/` 目前有 `internal_refs.py`（内部标识扫描）与 `project_manifest.py`（多项目发现），其余逻辑全在 `qa_agent.py`。**这是已知的结构债。**
 
 ## 文档分工（别互相抄，会漂）
 

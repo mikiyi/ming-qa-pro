@@ -1,8 +1,5 @@
 """集成测试：验证 run-with-env 生成的日志文件能被 aggregate-runs 解析"""
 import re
-import subprocess
-import tempfile
-from pathlib import Path
 
 
 _RUN_LOG_NAME_RE = re.compile(

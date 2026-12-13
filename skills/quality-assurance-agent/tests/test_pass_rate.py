@@ -1,7 +1,6 @@
 """测试通过率真相源：status 优先，latest-run 失败不拖成 0%。"""
 from __future__ import annotations
 
-import pytest
 
 
 def test_status_passed_wins_over_empty_run(qa):

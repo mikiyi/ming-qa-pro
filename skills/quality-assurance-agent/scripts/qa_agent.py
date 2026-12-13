@@ -4196,6 +4196,21 @@ def assert_completion_data(
         if str(case.get("priority", "P2")).upper() in priorities
     }
     tasks_by_case: dict[str, list[dict[str, Any]]] = {case_id: [] for case_id in cases_by_id}
+    # enforced scope：被 --priorities 过滤掉的用例必须显式暴露。
+    # 历史缺陷：默认 P0,P1，P2/P3 用例静默不进判定，报告却显示「就绪」——
+    # 使用者以为全量用例都过了，实际有一批根本没被检查。
+    all_cases = [case for case in normalized_cases.get("cases", []) if isinstance(case, dict)]
+    excluded_cases = [
+        case for case in all_cases
+        if str(case.get("priority", "P2")).upper() not in priorities
+    ]
+    scope = {
+        "priorities": sorted(priorities),
+        "enforcedCases": len(cases_by_id),
+        "totalCases": len(all_cases),
+        "excludedCases": len(excluded_cases),
+        "excludedPriorities": sorted({str(case.get("priority", "P2")).upper() for case in excluded_cases}),
+    }
     # 诊断计数器：跟踪被过滤掉的任务及原因
     filter_diag: dict[str, int] = {"total_tasks": len(tasks), "not_dict": 0,
                                      "priority_mismatch": 0, "missing_fields": 0, "matched": 0}
@@ -4414,7 +4429,7 @@ def assert_completion_data(
         "generatedAt": utc_now(),
         "status": status,
         "decision": decision,
-        "scope": {"priorities": sorted(priorities)},
+        "scope": scope,
         "summary": counters,
         "nextTaskIds": next_task_ids,
         "findings": findings,
@@ -4436,11 +4451,29 @@ def assert_completion(args: argparse.Namespace) -> None:
     if args.output:
         write_json(Path(args.output).resolve(), result)
     summary = result["summary"]
+    scope = result.get("scope", {})
     print(
         "Completion check: {status} ({decision}); cases={casesChecked}, tasks={tasksChecked}, "
         "unimplemented={unimplemented}, unexecuted={unexecuted}, blocked={blocked}, deferred={deferred}, "
         "skipped={skipped}, failed={failed}".format(status=result["status"], decision=result["decision"], **summary)
     )
+    # 必须让使用者看到「判定覆盖到哪」：默认只强制 P0/P1，P2/P3 不在门禁内。
+    print(
+        "Enforced scope: priorities={priorities}; cases {enforced}/{total} enforced, "
+        "{excluded} excluded".format(
+            priorities=",".join(scope.get("priorities", [])) or "<none>",
+            enforced=scope.get("enforcedCases", summary.get("casesChecked", 0)),
+            total=scope.get("totalCases", summary.get("casesChecked", 0)),
+            excluded=scope.get("excludedCases", 0),
+        )
+    )
+    if scope.get("excludedCases"):
+        print(
+            "WARN: {n} 个用例（优先级 {p}）不在判定范围内；就绪判定最高只能到「有条件就绪」。".format(
+                n=scope["excludedCases"],
+                p=",".join(scope.get("excludedPriorities", [])) or "-",
+            )
+        )
     for finding in result.get("findings", [])[:50]:
         print(f"{finding.get('severity', 'warn').upper()}: {finding.get('type')} {json.dumps(finding, ensure_ascii=False)}")
     if result["status"] != "passed":
@@ -4750,11 +4783,30 @@ def assert_readiness_data(
     else:
         decision = "Not Ready" if blocking_code or completion_decision in {"complete-not-ready", "complete_not_ready"} else "Incomplete" if incomplete else "Not Ready"
         status = "failed"
+    # 判定范围缺口：有用例因 --priorities 未纳入 completion 判定时，不能判 Ready。
+    # 「没检查」不等于「通过」——最高只允许「有条件就绪」。
+    completion_scope = completion_data.get("scope") if isinstance(completion_data.get("scope"), dict) else {}
+    excluded_cases = int(completion_scope.get("excludedCases") or 0)
+    if excluded_cases > 0:
+        findings.append(
+            {
+                "type": "completion-scope-incomplete",
+                "severity": "warn",
+                "message": "completion 判定未覆盖全部用例：最高只能到「有条件就绪」",
+                "excludedCases": excluded_cases,
+                "excludedPriorities": completion_scope.get("excludedPriorities", []),
+                "enforcedPriorities": completion_scope.get("priorities", []),
+            }
+        )
+        if not failed:
+            decision = "Conditionally Ready"
+            status = "warn"
     return {
         "version": "1.0",
         "generatedAt": utc_now(),
         "status": status,
         "decision": decision,
+        "completionScope": completion_scope,
         "summary": {
             "completionStatus": completion_status or "missing",
             "completionDecision": completion_decision or "missing",
@@ -5119,7 +5171,7 @@ def call_model(
             return {"model": model, "ok": False, "error": f"Invalid response envelope: {exc}", "raw": raw[-4000:], "attempts": attempts}
         if not content:
             if finish_reason == "length":
-                return {"model": model, "ok": False, "error": f"输出被截断（finish_reason=length），需增大 max_tokens 或精简 prompt", "raw": raw[-4000:], "attempts": attempts}
+                return {"model": model, "ok": False, "error": "输出被截断（finish_reason=length），需增大 max_tokens 或精简 prompt", "raw": raw[-4000:], "attempts": attempts}
             return {"model": model, "ok": False, "error": "Model returned empty content", "raw": raw[-4000:], "attempts": attempts}
         parsed = parse_json_from_text(content)
         if parsed is None:
@@ -5283,18 +5335,31 @@ def review_cases(args: argparse.Namespace) -> None:
 
 
 def load_config(path: Path) -> dict[str, Any]:
+    """加载配置文件（JSON 或 YAML）。
+
+    历史缺陷：整段 `except Exception` 把 YAML 语法错误也吞掉，静默降级到
+    手写子集解析器——配置写错一个缩进，门禁命令就悄悄变成空集合，run-loop
+    于是「什么都没跑」却照常收工。只有「pyyaml 未安装」才应回退；语法错误
+    必须报 QaAgentError，让使用者看到出错的文件与位置。
+    """
     if not path.exists():
         raise QaAgentError(f"Config not found: {path}")
     text = path.read_text(encoding="utf-8", errors="replace")
     if path.suffix.lower() == ".json":
-        return json.loads(text)
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise QaAgentError(f"配置文件 JSON 语法错误: {path}: {exc}") from exc
     try:
         import yaml  # type: ignore
-
-        data = yaml.safe_load(text)
-        return data or {}
-    except Exception:
+    except ImportError:
+        # 运行时零第三方依赖：没装 pyyaml 时用子集解析器，这是预期路径
         return parse_simple_yaml(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:  # type: ignore[attr-defined]
+        raise QaAgentError(f"配置文件 YAML 语法错误: {path}: {exc}") from exc
+    return data or {}
 
 
 def _is_quoted(value: str) -> bool:
@@ -5407,12 +5472,15 @@ def parse_simple_yaml(text: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-QA_LAYOUT_TRACKED_DIRS = ["config", "cases", "profiles", "risk-rules", "fixtures", "knowledge", "reports"]
-QA_LAYOUT_RUNTIME_DIRS = ["current", "runs", "tmp", "local"]
+QA_LAYOUT_TRACKED_DIRS = ["config", "cases", "profiles", "risk-rules", "fixtures", "knowledge"]
+# reports/ 默认按运行时产物处理。报告里有执行日志、账号、内网地址等运行痕迹，
+# 默认提交进用户仓库既污染 diff 也可能泄漏；确需留档时用 init-project --track-reports。
+QA_LAYOUT_RUNTIME_DIRS = ["current", "runs", "tmp", "local", "reports"]
 
 
 def init_layout(args: argparse.Namespace) -> None:
     repo = Path(args.repo).resolve()
+    track_reports = bool(getattr(args, "track_reports", False))
     qa_root = repo / ".qa-agent"
     for dirname in [*QA_LAYOUT_TRACKED_DIRS, *QA_LAYOUT_RUNTIME_DIRS]:
         directory = qa_root / dirname
@@ -5423,25 +5491,22 @@ def init_layout(args: argparse.Namespace) -> None:
                 keep.write_text("", encoding="utf-8")
     gitignore = qa_root / ".gitignore"
     if getattr(args, "write_gitignore", False) or not gitignore.exists():
+        runtime_entries = ["/current/", "/runs/", "/tmp/", "/local/"]
+        if not track_reports:
+            runtime_entries.append("/reports/")
+        tracked_entries = ["!/config/", "!/cases/", "!/profiles/", "!/risk-rules/", "!/fixtures/", "!/knowledge/"]
+        if track_reports:
+            tracked_entries.append("!/reports/")
         gitignore.write_text(
             "\n".join(
                 [
                     "# QA Agent runtime artifacts",
-                    "/current/",
-                    "/runs/",
-                    "/tmp/",
-                    "/local/",
+                    *runtime_entries,
                     "/*.json",
                     "/*.html",
                     "",
                     "# Long-lived QA Agent knowledge (team-shared, git-tracked)",
-                    "!/config/",
-                    "!/cases/",
-                    "!/profiles/",
-                    "!/risk-rules/",
-                    "!/fixtures/",
-                    "!/knowledge/",
-                    "!/reports/",
+                    *tracked_entries,
                     "!/.gitignore",
                     "",
                 ]
@@ -5463,9 +5528,9 @@ def init_layout(args: argparse.Namespace) -> None:
         "!.qa-agent/risk-rules/**",
         "!.qa-agent/fixtures/",
         "!.qa-agent/fixtures/**/*.example.*",
-        "!.qa-agent/reports/",
-        "!.qa-agent/reports/**",
     ]
+    if track_reports:
+        snippet.extend(["!.qa-agent/reports/", "!.qa-agent/reports/**"])
     if getattr(args, "root_gitignore", False):
         existing = root_gitignore.read_text(encoding="utf-8", errors="replace") if root_gitignore.exists() else ""
         if ".qa-agent/*" not in existing:
@@ -5592,9 +5657,11 @@ def infer_service_examples(repo: Path) -> list[dict[str, Any]]:
             continue
         rel = str(proj.relative_to(repo)).replace("\\", "/")
         service_id = _derive_service_id(proj, default="api")
-        # 从 application.yml 推导端口
+        # 从 application.yml 推导端口与健康检查路径（此前 health_path 推导后被丢弃，
+        # 生成的 services.json 永远缺 healthUrl，doctor 只能探 baseUrl 根路径）
         port = _find_app_port(proj, default=8080)
         health_path = _find_health_path(proj)
+        base_url = f"http://127.0.0.1:{port}"
         services.append({
             "id": service_id,
             "baseUrlEnv": "QA_API_BASE_URL",
@@ -5603,7 +5670,8 @@ def infer_service_examples(repo: Path) -> list[dict[str, Any]]:
             "dir": rel,
             "startCmd": "mvn spring-boot:run",
             "readySignal": "Started",
-            "defaultUrl": f"http://127.0.0.1:{port}",
+            "defaultUrl": base_url,
+            "healthUrl": base_url + health_path,
         })
 
     # 前端: 找包含 package.json 且有 next dev / vite dev 等脚本的目录
@@ -5902,6 +5970,22 @@ def _set_env_key(env_path: Path, key: str, value: str) -> None:
     else:
         lines.append(f"{key}={value}")
     env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _restrict_secret_file(env_path)
+
+
+def _restrict_secret_file(path: Path) -> None:
+    """POSIX 下把存放密钥的文件权限收紧到 600（Windows 走 ACL，跳过）。
+
+    local/.env 里有 LLM API Key 与测试账号密码。默认 umask 022 下新文件是 644，
+    同机其它用户可读——本地开发机上往往是多人共用账号。
+    """
+    if os.name == "nt":
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        # 权限收紧失败（只读挂载、FAT 等）不应阻断主流程
+        pass
 
 
 def env_shared_text(accounts: list[dict[str, Any]], services: list[dict[str, Any]]) -> str:
@@ -5958,6 +6042,7 @@ def init_project(args: argparse.Namespace) -> None:
             repo=str(repo),
             write_gitignore=True,
             root_gitignore=getattr(args, "root_gitignore", False),
+            track_reports=getattr(args, "track_reports", False),
             json=None,
         )
     )
@@ -5987,6 +6072,7 @@ def init_project(args: argparse.Namespace) -> None:
     write_text_if_needed(Path(written["envShared"]), env_shared_text([], services), force=False)
     write_json_if_needed(Path(written["servicesConfig"]), services_data, force=force)
     write_text_if_needed(Path(written["localEnv"]), env_example_text([], services), force=False)
+    _restrict_secret_file(Path(written["localEnv"]))
     agent = normalize_agent_name(getattr(args, "agent", AGENT_CLAUDE))
     _set_env_key(Path(written["localEnv"]), "QA_AGENT", agent)
     seed_playwright_templates(repo, force=force)
@@ -6004,7 +6090,7 @@ def init_project(args: argparse.Namespace) -> None:
             if install["status"] == "skipped":
                 print(f"Playwright 运行时已就绪：{summarize_playwright(install['before'])}")
             elif getattr(args, "dry_run", False):
-                print(f"[dry-run] 将安装 Playwright 运行时")
+                print("[dry-run] 将安装 Playwright 运行时")
             else:
                 print(f"Playwright 运行时安装完成：{summarize_playwright(install['after'])}")
         except QaAgentError as exc:
@@ -6976,16 +7062,24 @@ def doctor(args: argparse.Namespace) -> None:
         agent = normalize_agent_name(getattr(args, "agent", AGENT_CLAUDE))
         loops = [AGENT_CLAUDE, AGENT_CODEX] if agent == AGENT_BOTH else [agent]
 
-        # Playwright Test Agents（每个 loop 独立安装）
+        # Playwright Test Agents：只检测与提示，不自动执行 npx 安装。
+        # 历史缺陷：空仓库跑 doctor 会触发 `npx playwright init-agents`，向用户仓库
+        # 写入 .claude/agents 等目录并联网下载——体检命令产生了副作用。需要安装时
+        # 由使用者显式执行 install-playwright-agents。
         for loop in loops:
             playwright = detect_playwright_assets(repo)
-            if not has_playwright_test_agents(playwright, loop):
-                install = install_playwright_agents_in_repo(
-                    repo, loop=loop, timeout=300, skip_if_present=True, dry_run=False, no_yes=False,
-                )
-                if install["status"] == "passed":
-                    playwright = install["after"]
-                    add(f"playwright_agents_{loop}", True, summarize_playwright(playwright), required=False)
+            installed = has_playwright_test_agents(playwright, loop)
+            add(
+                f"playwright_agents_{loop}",
+                installed,
+                summarize_playwright(playwright),
+                required=False,
+                next_action=(
+                    ""
+                    if installed
+                    else f"需要时运行 {self_invocation()} install-playwright-agents --repo . --loop {playwright_loop_name(loop)}"
+                ),
+            )
         add("playwright_assets", playwright["available"], summarize_playwright(playwright), required=False)
         # 运行时（L2 @playwright/test + config）与浏览器（L3）分离检测，避免把「agents 定义存在」误判为「可跑 spec」
         runtime = playwright.get("runtime") or {}
@@ -7236,7 +7330,7 @@ def doctor(args: argparse.Namespace) -> None:
     print("\n" + "=" * 50)
     if blocking_failed:
         print("结论：环境未就绪，请先修复以上必须项再重新运行 doctor。")
-        print(f"\n下一步：")
+        print("\n下一步：")
         # 去重：多个检查项常常指向同一个动作（例如 qa_layout 与 qa_config 都指向
         # init-project），逐条打印会给出重复的 1. 2. 3.，看着像清单错了。
         seen_actions: set[str] = set()
@@ -7262,7 +7356,7 @@ def doctor(args: argparse.Namespace) -> None:
         has_optional = optional_failed and len(optional_failed) > 0
         suffix = "（可选检查项不影响验收流程，建议后续处理）" if has_optional else ""
         print(f"结论：环境就绪，可以开始验收。{suffix}")
-        print(f"\n下一步：")
+        print("\n下一步：")
         # 账号凭证分层读取：config/env.shared（团队共享）→ local/.env（覆盖），不再只读 local/.env
         missing = []
         if not qa_env_value(repo, "QA_USER_USERNAME"):
@@ -7810,15 +7904,30 @@ def default_local_stack_targets(repo: Path, args: argparse.Namespace | None = No
 # ── 自动启动服务 ────────────────────────────────────────────
 
 
-def _port_listening(port: int) -> int | None:
-    """返回占用指定端口的进程 PID，未占用返回 None。"""
-    if os.name == "nt":
+def _port_listening(port: int, *, platform: str | None = None) -> int | None:
+    """返回监听指定端口的进程 PID，未占用返回 None。
+
+    历史缺陷：用 `f":{port}" in line` 做子串匹配，查 3000 会命中 30001 的监听行，
+    随后 taskkill 掉一个完全无关的进程。这里改为解析本地地址字段并精确比较端口。
+    platform 仅用于测试注入（默认取 os.name）。
+    """
+    if (platform or os.name) == "nt":
         try:
             out = subprocess.check_output(["netstat", "-ano"], text=True, timeout=5)
             for line in out.splitlines():
-                if f":{port}" in line and "LISTENING" in line:
-                    parts = line.strip().split()
+                parts = line.split()
+                # 形如：TCP  0.0.0.0:3000  0.0.0.0:0  LISTENING  4488
+                if len(parts) < 5 or parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
+                    continue
+                local = parts[1]
+                if ":" not in local:
+                    continue
+                if local.rsplit(":", 1)[1] != str(port):
+                    continue
+                try:
                     return int(parts[-1])
+                except ValueError:
+                    continue
         except Exception:
             pass
         return None
@@ -7829,12 +7938,35 @@ def _port_listening(port: int) -> int | None:
         return None
 
 
-def _kill_pid(pid: int) -> bool:
+def _confirm_kill(port: int, pid: int, *, interactive: bool | None = None, confirm=None) -> bool:
+    """终止进程前必须得到确认；非交互环境默认拒绝（默认不杀）。
+
+    doctor --auto-start 常在 agent/CI 里无人值守地跑，直接 taskkill 会误杀
+    使用者本地正在用的服务。interactive/confirm 仅用于测试注入。
+    """
+    if interactive is None:
+        interactive = bool(getattr(sys.stdin, "isatty", lambda: False)())
+    if not interactive:
+        print(f"  [doctor] 非交互环境：不终止占用端口 {port} 的 PID {pid}（默认不杀）")
+        return False
+    ask = confirm or input
     try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=10)
-        else:
-            os.kill(pid, 9)
+        answer = ask(f"  [doctor] 端口 {port} 被 PID {pid} 占用，确认终止？[y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return str(answer).strip().lower() in {"y", "yes"}
+
+
+def _kill_command(pid: int) -> list[str]:
+    """返回终止进程的命令（Windows taskkill / POSIX kill -9）。"""
+    return ["taskkill", "/F", "/PID", str(pid)] if os.name == "nt" else ["kill", "-9", str(pid)]
+
+
+def _kill_pid(pid: int) -> bool:
+    cmd = _kill_command(pid)
+    print(f"  [doctor] 执行终止命令: {' '.join(cmd)}")
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=10)
         time.sleep(1)
         return True
     except Exception:
@@ -7893,7 +8025,13 @@ def _auto_start_one(
                 return {"ok": True, "detail": f"port {port} occupied by working {name}", "started": False}
             if no_kill:
                 return {"ok": False, "detail": f"port {port} occupied (PID {pid})，--no-kill 模式跳过", "started": False}
-            print(f"  [doctor] 端口 {port} 被 PID {pid} 占用，尝试终止…")
+            if not _confirm_kill(port, pid):
+                return {
+                    "ok": False,
+                    "detail": f"port {port} occupied (PID {pid})，未确认终止（默认不杀）；请手动结束该进程后重试",
+                    "started": False,
+                }
+            print(f"  [doctor] 端口 {port} 被 PID {pid} 占用，已确认终止")
             _kill_pid(pid)
             time.sleep(2)
 
@@ -7907,6 +8045,7 @@ def _auto_start_one(
     effective_cmd = platform_cmd or start_cmd
     print(f"  [doctor] 启动 {name}: {_redact_cmd(effective_cmd)}")
     print(f"  [doctor] 日志: {log_file}")
+    log_handle = None
     try:
         # Windows: 显式修正 TMP/TEMP 环境变量，避免 Git Bash 下 java.io.tmpdir=C:\Windows 导致 maven argfile 写入失败
         spawn_env = None
@@ -7917,11 +8056,14 @@ def _auto_start_one(
             spawn_env["TMP"] = user_tmp
             spawn_env["TEMP"] = user_tmp
             java_tool_opts = spawn_env.get("JAVA_TOOL_OPTIONS", "")
-            if f"-Djava.io.tmpdir=" not in java_tool_opts:
+            if "-Djava.io.tmpdir=" not in java_tool_opts:
                 spawn_env["JAVA_TOOL_OPTIONS"] = f"{java_tool_opts} -Djava.io.tmpdir={user_tmp}" if java_tool_opts else f"-Djava.io.tmpdir={user_tmp}"
         if platform_cmd:
+            # 显式持有句柄并在 Popen 返回后立即关闭：子进程已继承自己的副本，
+            # 原来把 open() 内联在调用里，句柄直到解释器退出才释放（Windows 上文件长期被锁）。
+            log_handle = open(str(log_file), "w", encoding="utf-8", errors="replace")
             subprocess.Popen(platform_cmd, cwd=work_dir, shell=True,
-                             stdout=open(str(log_file), "w"), stderr=subprocess.STDOUT,
+                             stdout=log_handle, stderr=subprocess.STDOUT,
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
         elif os.name == "nt" and _is_maven_cmd(start_cmd):
             # Windows + Maven: 通过 cmd.exe /c + 修正 TMP 环境 启动
@@ -7929,11 +8071,15 @@ def _auto_start_one(
             subprocess.Popen(cmd_line, cwd=work_dir, shell=True, env=spawn_env,
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         else:
+            log_handle = open(str(log_file), "w", encoding="utf-8", errors="replace")
             subprocess.Popen(start_cmd, cwd=work_dir, shell=True, env=spawn_env,
-                             stdout=open(str(log_file), "w"), stderr=subprocess.STDOUT,
+                             stdout=log_handle, stderr=subprocess.STDOUT,
                              **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}))
     except Exception as exc:
         return {"ok": False, "detail": f"启动失败: {exc}", "started": False}
+    finally:
+        if log_handle is not None:
+            log_handle.close()
 
     # 4. 等待 ready 信号
     started = time.time()
@@ -8025,7 +8171,7 @@ def _ensure_node_modules(work_dir: str) -> bool:
         # 不带 capture_output，让 npm install 的进度实时打印到终端
         proc = subprocess.run("npm install", cwd=work_dir, shell=True, timeout=600)
         if proc.returncode == 0 and (Path(work_dir) / "node_modules").exists():
-            print(f"  [doctor] npm install 完成")
+            print("  [doctor] npm install 完成")
             return True
         print(f"  [doctor] npm install 失败（exit={proc.returncode}）")
         return False
@@ -9163,7 +9309,6 @@ def _render_executive_summary(scope: dict, assertions: list[dict], conditions: l
 # === 项目增强函数 (from project) ===
 def _render_gates(readiness: dict, completion: dict, cr_data: dict) -> str:
     completion_status = str(completion.get("status", "missing"))
-    completion_decision = str(completion.get("decision", ""))
     cr_status = str(readiness.get("summary", {}).get("codeReviewStatus", "missing"))
 
     def _status_b(s: str) -> str:
@@ -9408,7 +9553,7 @@ def _render_risk(risk_data: dict, coverage_map: dict[str, list[str]] | None = No
             case_links = " ".join(f"<code>{html.escape(cid)}</code>" for cid in mapped_cases[:3])
             cov_html = f'<span class="b passed">已覆盖</span> → {case_links}'
         else:
-            cov_html = f'<span class="b warn">缺口</span>'
+            cov_html = '<span class="b warn">缺口</span>'
         risk_rows += f'<tr><td><code>{rid}</code></td><td>{_pri_badge(pri)}</td><td>{risk_desc}</td><td>{cov_html}</td></tr>'
 
     # Coverage gaps list
@@ -9457,14 +9602,19 @@ def _status_badge(status: str) -> str:
     return f'<span class="b {cls}">{html.escape(label)}</span>'
 
 # === 项目增强函数 (from project) ===
-def _sync_skill_to_project(repo: Path, *, force: bool = False) -> None:
-    """若从用户级安装运行，同步 skill 到项目的 .claude/skills/ 目录。
+def _sync_skill_to_project(repo: Path, *, force: bool = False, allow_write: bool = False) -> None:
+    """把用户级安装的 skill 同步到项目的 .claude/skills/ 目录。
 
-    项目已有同名 skill 时跳过（除非 force=True）。
+    默认不写。doctor/init 这类流程不应在用户仓库里凭空创建 .claude/skills：
+    版本控制、团队约定和目录权限都不该被隐式改动。确需同步时显式传
+    allow_write=True（force=True 才会覆盖已存在的同名 skill）。
     """
+    if not allow_write:
+        print("跳过 skill 同步：默认不写入项目 .claude/skills（需要时显式启用 allow_write）。")
+        return
     skill_root, mode = _detect_skill_source()
-    if mode != "user":
-        return  # 项目级安装，无需同步
+    if not skill_root or mode != "user":
+        return  # 项目级安装或无法定位来源，无需同步
 
     project_skills_dir = repo / ".claude" / "skills"
     target_dir = project_skills_dir / "quality-assurance-agent"
@@ -10301,49 +10451,129 @@ def _send_webhook(webhook_url: str, findings: list[dict], title: str) -> None:
         _post_webhook(webhook_url, content, title)
 
 
-def _check_sc201_202_field_mismatch(qa_source: str) -> list[dict]:
-    """SC-201/202：字段错位检测——grep 渲染源码里读错/不存在的字段模式。"""
-    rules = [
-        {
-            "id": "SC-201", "check": "字段语义错位（执行结果）",
-            "patterns": [
-                r'c\.get\("status"\)\s*==\s*"passed"',
-                r'case\.get\("status"\)\s*==\s*"passed"',
-            ],
-            "root_cause": "读 case.status 判断执行结果，但 status 是用例生命周期状态（confirmed/draft）",
-            "change": "改用 finalOutcome / result.outcome 判断执行结果",
-        },
-        {
-            "id": "SC-202", "check": "字段不存在（覆盖/映射）",
-            "patterns": [
-                r'get\("mappedToExistingCase"\)',
-                r'get\("mappedRisk"\)',
-                r'get\("mapped_risk"\)',
-            ],
-            "root_cause": "读不存在的字段 mappedToExistingCase / mappedRisk，数据里实际是 coveredByCases",
-            "change": "改用 coveredByCases",
-        },
+_DEPRECATED_CASE_FIELDS = ("mappedToExistingCase", "mappedRisk", "mapped_risk")
+
+
+def _normalize_outcome(value: Any) -> str:
+    """把 PASS/FAIL 与 passed/failed 归一，供跨产物比较执行结果。"""
+    text = str(value or "").strip().lower()
+    return {"pass": "passed", "fail": "failed"}.get(text, text)
+
+
+def _check_sc201_202_field_mismatch(
+    cases_data: dict[str, Any],
+    latest_run: dict[str, Any],
+    risk_data: dict[str, Any] | None = None,
+) -> list[dict]:
+    """SC-201/202：字段语义错位与废弃字段检测（基于产物，不扫自身源码）。
+
+    历史缺陷：原实现用正则扫 qa_agent.py 自己的源码，属于「测试实现」而不是
+    「测试数据」——重构改个变量名就红，数据里真的存在错位字段反而可能漏掉。
+    这里改为对 test-cases / latest-run / risk-analysis 三个产物的字段做断言：
+      SC-201 执行结果必须来自 result.outcome / finalOutcome，不能拿生命周期 status 顶替；
+      SC-202 不得出现已废弃的 mappedToExistingCase / mappedRisk，覆盖引用必须指向真实用例。
+    """
+    findings: list[dict] = []
+    cases = cases_data.get("cases", []) if isinstance(cases_data.get("cases"), list) else []
+    cases = [case for case in cases if isinstance(case, dict)]
+    cases_by_id = {str(case.get("id", "")): case for case in cases if case.get("id")}
+    case_ids = set(cases_by_id)
+
+    # SC-202a：废弃字段出现 → 数据仍按旧 schema 写入，读方会取到不存在的字段
+    offenders: dict[str, list[str]] = {}
+    for case in cases:
+        hits = [key for key in _DEPRECATED_CASE_FIELDS if key in case]
+        if hits:
+            offenders[str(case.get("id", "(无 id)"))] = hits
+    if offenders:
+        findings.append({
+            "id": "SC-202", "severity": "high", "category": "field-mismatch",
+            "check": "字段不存在（覆盖/映射）",
+            "summary": f"{len(offenders)} 个用例仍使用已废弃字段：{', '.join(sorted(offenders)[:5])}",
+            "evidence": {"expected": "使用 riskIds / coveredByCases", "actual": offenders},
+            "fix": {
+                "file": ".qa-agent/current/test-cases.json", "function": "cases[].*", "line": None,
+                "root_cause": "仍按旧 schema 写 mappedToExistingCase / mappedRisk",
+                "change": "改用 riskIds，覆盖关系由 traceability 投影",
+                "verify": "重跑 qa-self-check，SC-202 不再出现",
+            },
+        })
+
+    # SC-202b：风险侧覆盖引用指向不存在的用例 → 覆盖数据失真
+    risks = (risk_data or {}).get("risks", []) if isinstance((risk_data or {}).get("risks"), list) else []
+    dangling: dict[str, list[str]] = {}
+    for risk in risks:
+        if not isinstance(risk, dict):
+            continue
+        unknown = [str(cid) for cid in risk.get("coveredByCases", []) or [] if str(cid) not in case_ids]
+        if unknown:
+            dangling[str(risk.get("id", "(无 id)"))] = unknown
+    if dangling:
+        findings.append({
+            "id": "SC-202", "severity": "high", "category": "field-mismatch",
+            "check": "覆盖引用指向不存在的用例",
+            "summary": f"{len(dangling)} 条风险的 coveredByCases 引用了不存在的用例",
+            "evidence": {"expected": "coveredByCases ⊆ test-cases.cases[].id", "actual": dangling},
+            "fix": {
+                "file": ".qa-agent/current/risk-analysis.json", "function": "risks[].coveredByCases", "line": None,
+                "root_cause": "覆盖引用与用例集不同步",
+                "change": "按 test-cases 重新投影覆盖关系",
+                "verify": "重跑 qa-self-check，SC-202 不再出现",
+            },
+        })
+
+    # SC-201a：最新执行结果与用例自身记录的执行结果必须一致
+    run_cases = latest_run.get("cases", []) if isinstance(latest_run.get("cases"), list) else []
+    mismatches: list[dict[str, Any]] = []
+    for run_case in run_cases:
+        if not isinstance(run_case, dict):
+            continue
+        case_id = str(run_case.get("caseId") or run_case.get("id") or "")
+        final = _normalize_outcome(run_case.get("finalOutcome"))
+        case = cases_by_id.get(case_id)
+        if not final or not case:
+            continue
+        recorded = _normalize_outcome((case.get("result") or {}).get("outcome"))
+        if recorded and recorded != final:
+            mismatches.append({"caseId": case_id, "finalOutcome": final, "result.outcome": recorded})
+    if mismatches:
+        findings.append({
+            "id": "SC-201", "severity": "high", "category": "field-mismatch",
+            "check": "字段语义错位（执行结果）",
+            "summary": f"{len(mismatches)} 个用例的 latest-run.finalOutcome 与 result.outcome 不一致",
+            "evidence": {"expected": "finalOutcome == result.outcome", "actual": mismatches[:5]},
+            "fix": {
+                "file": ".qa-agent/current/test-cases.json", "function": "cases[].result.outcome", "line": None,
+                "root_cause": "执行结果未同步回用例，或把生命周期 status 当成了执行结果",
+                "change": "以 latest-run.finalOutcome 为准回写 result.outcome",
+                "verify": "重跑 qa-self-check，SC-201 不再出现",
+            },
+        })
+
+    # SC-201b：用例标记执行通过/失败，却既无 result.outcome 也不在任何一次执行记录里
+    run_case_ids = {
+        str(rc.get("caseId") or rc.get("id") or "")
+        for rc in run_cases if isinstance(rc, dict)
+    }
+    unbacked = [
+        str(case.get("id", "(无 id)")) for case in cases
+        if str(case.get("status", "")).lower() in {"passed", "failed"}
+        and not (case.get("result") or {}).get("outcome")
+        and str(case.get("id", "")) not in run_case_ids
     ]
-    findings = []
-    for rule in rules:
-        lines = []
-        for pat in rule["patterns"]:
-            for i, line in enumerate(qa_source.splitlines(), start=1):
-                if re.search(pat, line):
-                    lines.append(i)
-        if lines:
-            findings.append({
-                "id": rule["id"], "severity": "high", "category": "field-mismatch",
-                "check": rule["check"],
-                "summary": f"源码存在字段错位模式，共 {len(lines)} 处：第 {', '.join(map(str, lines[:8]))} 行",
-                "evidence": {"expected": rule["change"], "actual": f"读错字段（行号 {lines[:8]}）"},
-                "fix": {
-                    "file": "scripts/qa_agent.py", "function": "（见行号）", "line": lines[0] if lines else None,
-                    "root_cause": rule["root_cause"],
-                    "change": rule["change"],
-                    "verify": "改后重新跑自检，该错位不再出现",
-                },
-            })
+    if unbacked:
+        findings.append({
+            "id": "SC-201", "severity": "medium", "category": "field-mismatch",
+            "check": "字段语义错位（status 顶替执行结果）",
+            "summary": f"{len(unbacked)} 个用例以 status=passed/failed 表示执行结果，但没有 result.outcome 或执行记录",
+            "evidence": {"expected": "执行结果来自 finalOutcome / result.outcome", "actual": unbacked[:10]},
+            "fix": {
+                "file": ".qa-agent/current/test-cases.json", "function": "cases[].status", "line": None,
+                "root_cause": "status 是用例生命周期状态，被当成了执行结果",
+                "change": "补 result.outcome，或让执行记录（latest-run）覆盖该用例",
+                "verify": "重跑 qa-self-check，SC-201 不再出现",
+            },
+        })
     return findings
 
 
@@ -10375,7 +10605,7 @@ def qa_self_check(args: argparse.Namespace) -> None:
         if f:
             findings.append(f)
     findings.extend(_check_sc301_artifacts(current))
-    findings.extend(_check_sc201_202_field_mismatch(Path(__file__).resolve().read_text(encoding="utf-8")))
+    findings.extend(_check_sc201_202_field_mismatch(cases_data, latest_run, risk_data))
 
     result = {
         "version": "1.0",
@@ -10737,6 +10967,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", default=".")
     p.add_argument("--force", action="store_true", help="覆盖已生成的模板和 profile（不会覆盖本地密钥文件）")
     p.add_argument("--root-gitignore", action="store_true", help="追加推荐的根目录 .gitignore 片段")
+    p.add_argument("--track-reports", action="store_true", help="把 .qa-agent/reports/ 纳入 git 跟踪（默认忽略，避免运行日志被提交）")
     p.add_argument("--agent", default=AGENT_CLAUDE, type=normalize_agent_name, choices=list(AGENT_CHOICES),
                    help="Agent 类型：claude-code / codex / both（两者都装，不覆盖已存在的）。兼容旧名 claude")
     p.add_argument("--verify-mysql-mcp", action="store_true", help="初始化后短暂启动 mysql_mcp 以验证数据库连通性")
@@ -11032,7 +11263,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Agent 类型：claude-code / codex / both。兼容旧名 claude")
     p.add_argument("--check-services", action="store_true", help="探测 .qa-agent/local/.env 中配置的服务 URL 可达性")
     p.add_argument("--auto-start", action="store_true", help="若服务不可达则自动启动（使用 init 推导的 startCmd/readySignal/dir，可在 services.local.json 覆盖）")
-    p.add_argument("--no-kill", action="store_true", help="--auto-start 时不杀占用端口的旧进程，仅跳过")
+    p.add_argument("--no-kill", action="store_true", help="--auto-start 时遇到占用端口直接跳过（现在默认就不杀，此参数用于静默跳过、不问确认）")
     p.add_argument("--start-timeout", type=int, default=120, help="自动启动等待超时秒数（默认 120）")
     p.add_argument("--service-timeout", type=int, default=5)
     p.add_argument("--config-mysql-mcp", action="store_true", help="自动配置 mysql_mcp（.mcp.json + .codex/config.toml），默认只检查不改配置")

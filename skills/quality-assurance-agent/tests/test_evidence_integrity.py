@@ -1,5 +1,4 @@
 """测试证据完整性门禁 check_evidence_integrity"""
-import pytest
 
 
 def _cases():

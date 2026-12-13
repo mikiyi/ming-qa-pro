@@ -1,7 +1,6 @@
 """测试 qa_env_value 分层读取：env.shared（团队共享）也能读到账号凭证。"""
 from __future__ import annotations
 
-import os
 
 
 def test_qa_env_value_reads_env_shared(qa, tmp_path, monkeypatch):

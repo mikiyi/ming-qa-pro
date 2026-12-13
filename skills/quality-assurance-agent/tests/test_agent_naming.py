@@ -22,10 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
 from qa_agent import (
-    AGENT_BOTH,
     AGENT_CHOICES,
     AGENT_CLAUDE,
-    AGENT_CODEX,
     normalize_agent_name,
     playwright_loop_name,
 )
